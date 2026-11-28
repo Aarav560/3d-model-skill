@@ -76,6 +76,16 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
 - A yawed lathe part: rotate the top mask into the local frame and bin by axial position;
   per-bin extents and gaps give rim thickness and groove shape.
 
+- A teapot-like object is often several lathes (body, lid, knob) with different segment
+  counts, the lid sitting inside the body rim. Split the profile where the shade bands show
+  a change in facet count; the top silhouette only tells you the outermost part's count.
+- Curved tubes (spouts, handles, hooks): fit a cubic Bezier centreline (4 control points)
+  with a radius per control point from the side view. A quadratic or polyline centreline
+  leaves a few-px error along the length that fails depth even when IoU is 0.98.
+- Tapered towers and posts: regress each silhouette edge against height over many rows
+  (a least-squares line gives sub-pixel slope). Top-view depth on a sloped wall is
+  error-in-radius / slope, so a 0.2 px radius error can fail the top view.
+
 ## Boxes, panels and furniture
 
 - Depth fails while the silhouette matches means a part ends at a different depth along
@@ -88,6 +98,12 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
 - Solving a yawed box's a and b from front and right widths amplifies a 1 px error several
   times in a - b; cross-check with top-view corners.
 - Roof or slab slopes: read pitch from the 1 px per row silhouette slope.
+- A square-section helper built for vertical legs gives a zero-height sheet when reused for
+  a horizontal rail. Toggle each member on and off once and confirm the side-view mask
+  changes; if it doesn't, the member is degenerate or hidden.
+- Thin sheets that stand nearly vertical (sails, fins, louvres) are a top-view depth trap:
+  depth changes by 1/tan(tilt) per unit of sideways error. Fit their plane offset and tilt
+  from the views that see them face-on before spending a round.
 
 ## Booleans and modifiers
 
