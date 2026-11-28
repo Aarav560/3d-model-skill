@@ -60,6 +60,14 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
 - Convert error pixels to the part's local frame (radius, axial, angle). Clusters there name
   the missing part (a hub barrel, a locknut, a collar) far faster than staring at the diff.
 
+- Wire guards and cages (fans, birdcages) with wires under a pixel make raw mask XOR noise:
+  a fit on it flipped a fan head's tilt and widened its blades. Fit the pose on a filled
+  outline (close, then fill the outer contour) first, parametrise the head as one frame
+  (yaw, tilt) so it can't flip, then count spokes in the face-on view. Expect such objects to
+  miss the 0.98 bar and cap them at about four rounds.
+- Hinges and knuckles on lamps and brackets are short cylinders along the hinge axis, not
+  boxes; the face-on view shows a light end cap. Swapping boxes for cylinders gained 0.02.
+
 ## Lathed and round objects
 
 - `lathe_profile.py` takes the outer profile straight from the front silhouette; it moved a
@@ -104,6 +112,19 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
 - Thin sheets that stand nearly vertical (sails, fins, louvres) are a top-view depth trap:
   depth changes by 1/tan(tilt) per unit of sideways error. Fit their plane offset and tilt
   from the views that see them face-on before spending a round.
+
+- Side frames of benches and chairs are often one flat profile polygon extruded across
+  (legs, rail web and bent back post as one plate). Trace it from the side view; legs taper,
+  and the back leg usually bends at seat height into a steeper post. Per-leg edge
+  regression (left and right edge, ref against attempt) finds lean, width and bend.
+- Slats on a leaning post can be vertical boards; the side view shows their corners sticking
+  out of the post line as a staircase. Making them vertical lifted a bench from 0.938 to 0.957.
+- When silhouettes pass but depth sits around 0.975 on furniture, look at small parts and
+  cross-sections: round (not square) arm tubes, thin mounting plates under the seat,
+  bevel segment count (3 is a good default).
+- Windmill or rotor sails: a board offset to one side of the spar, crossbars sticking out
+  past both edges, and a small twist per sail. Caps on towers are lathes with a steep
+  shoulder, often stretched along the rotor axis.
 
 ## Booleans and modifiers
 

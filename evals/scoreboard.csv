@@ -22,10 +22,10 @@ b20_shelf,medium,train,passed,1,0.98473,0.99082,0.99005,1,
 b21_stairs,hard,train,passed,4,0.9907,0.9943,0.99165,1,
 b22_wheel,hard,train,passed,3,0.97641,0.98365,0.98286,1,
 b23_rack,hard,train,failed,3,0.93914,0.94032,0.92857,0,"curvature,thin_feature,missing_part"
-b24_chair,hard,heldout,attempting,2,0.9107,0.97964,0.96829,0,
+b24_chair,hard,heldout,failed,6,0.97806,0.98637,0.97558,0,"missing_part,curvature,thin_feature"
 b25_teapot,hard,heldout,failed,4,0.93827,0.98312,0.97225,0,"curvature,hidden_geometry"
 b26_gazebo,hard,train,passed,3,0.98844,0.99591,0.98052,1,
-b27_windmill,hard,heldout,attempting,3,0.72707,0.91293,0.79463,0,
-b28_seat,hard,train,attempting,1,0.92838,0.92826,0.90028,0,
-b29_lamp,hard,train,prepared,0,,,,0,
-b30_fan,hard,train,prepared,0,,,,0,
+b27_windmill,hard,heldout,failed,6,0.83647,0.91927,0.86883,0,"missing_part,thin_feature,orientation,curvature"
+b28_seat,hard,train,failed,5,0.95721,0.95715,0.93901,0,"proportion,curvature,thin_feature"
+b29_lamp,hard,train,failed,5,0.76626,0.94519,0.92891,0,"thin_feature,hidden_geometry,position"
+b30_fan,hard,train,failed,4,0.4886,0.70543,0.44608,0,"thin_feature,orientation,proportion"
