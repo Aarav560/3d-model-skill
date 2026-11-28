@@ -77,6 +77,17 @@ def cmd_prepare(a):
     return 0
 
 
+def cmd_recapture(a):
+    """Re-run sealed ground truth through a newer rig without touching attempts or history."""
+    con = db()
+    rows = con.execute("SELECT id, gt_path FROM samples" + ("" if a.all else " WHERE id=?"),
+                       () if a.all else (a.id,)).fetchall()
+    for r in rows:
+        d = sample_dirs(r["id"])
+        st = capture(r["gt_path"], d["sealed"], res=a.res)
+        print(json.dumps({"id": r["id"], "ok": st.get("ok"), "rig": st.get("rig_version")}))
+
+
 def cmd_next(a):
     con = db()
     q = "SELECT id, split, category, attempts FROM samples WHERE status IN ('prepared','attempting')"
@@ -90,7 +101,22 @@ def cmd_next(a):
 
 
 def cmd_brief(a):
-    print(open(os.path.join(sample_dirs(a.id)["base"], "brief.json")).read())
+    """Print the brief and write ref/sheet.png: all four shaded views in one image."""
+    import cv2
+    import numpy as np
+
+    d = sample_dirs(a.id)
+    tiles = []
+    for v in ("front", "right", "top", "iso"):
+        im = cv2.imread(os.path.join(d["ref"], f"view_{v}.png"))
+        cv2.putText(im, v, (4, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 160), 1)
+        tiles.append(im)
+    sheet = os.path.join(d["ref"], "sheet.png")
+    cv2.imwrite(sheet, np.hstack(tiles))
+    b = json.load(open(os.path.join(d["base"], "brief.json")))
+    b.pop("images", None)
+    b["sheet"] = sheet
+    print(json.dumps(b, indent=1))
 
 
 def _history(con, sid):
@@ -244,6 +270,8 @@ def main():
     p = sp.add_parser("fail"); p.add_argument("--id", required=True); p.add_argument("--tags", required=True)
     p.add_argument("--note", default="")
     sp.add_parser("status")
+    p = sp.add_parser("recapture"); p.add_argument("--id"); p.add_argument("--all", action="store_true")
+    p.add_argument("--res", type=int, default=256)
     a = ap.parse_args()
     return globals()[f"cmd_{a.cmd}"](a) or 0
 

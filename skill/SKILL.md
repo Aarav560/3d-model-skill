@@ -1,0 +1,210 @@
+---
+name: blender-replica
+description: Build accurate 3D replicas in Blender from reference images (dataset renders or real photos) by writing parametric Blender Python, rendering it on a fixed rig, scoring it against the reference and patching the worst region until it passes. Use when asked to model an object from a picture, recreate a 3D asset as Blender code, or practise on the 3D-code dataset.
+---
+
+# Blender replica skill
+
+You turn a picture of an object into Blender Python that rebuilds it, and you prove the
+result with numbers instead of judging it by eye. The loop is: **measure, plan, build,
+capture, score, patch the worst region, repeat**. Everything below exists to make each
+round cheaper and each patch more targeted.
+
+Read `references/patterns.md` before the first attempt of a session; it holds the
+lessons that measurably helped. `snippets/` holds verified building blocks.
+
+## 0. Setup (once per machine)
+
+```bash
+python3.13 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt          # bpy==5.1.2 is the Blender the dataset targets
+export SKILL3D_HOME=$PWD                 # where data/, runs/, evals/ live
+python skill/scripts/validate_scorer.py --objects tests/objects --work /tmp/val   # must say identical 20/20
+```
+
+No GPU or display is needed: the rig ray-casts, so the same program gives the same pixels
+everywhere (about 1 s per capture on a laptop CPU).
+
+## 1. What "accurate" means here
+
+An attempt PASSES only if all of these hold against the reference, in the reference's
+own frame (so wrong size or position counts against you):
+
+| metric | bar | catches |
+| --- | --- | --- |
+| silhouette IoU, worst of 4 views | >= 0.98 | proportions, outline |
+| depth agreement, worst view | >= 0.98 | parts at the wrong distance, missing inner parts |
+| far error, worst view | <= 0.5% of silhouette | a missing or extra part (outline jitter is ignored) |
+| chamfer (mean point-to-surface) | <= 1% of bbox diagonal | overall 3D shape |
+| F-score at 1% of diagonal | >= 0.95 | partial surfaces, hidden faces |
+| program runs | must | a crash scores 0 |
+
+`combined` (0..1) blends these for stop rules and best-of tracking. A pass is the only
+thing that counts as "accurate"; never describe a non-passing attempt as accurate.
+
+Honest limits: four views cannot see fully enclosed cavities, and thin features under
+about 1 px (`world_per_px` in the brief) cannot be measured, only inferred.
+
+## 2. The views you get
+
+`run_sample.py brief --id ID` prints the bounding-box dimensions and min/max corners
+(exact), the pixel size, and eight images: shaded and silhouette for each view.
+
+| view | camera | screen right | screen up |
+| --- | --- | --- | --- |
+| front | at -Y looking +Y | +X | +Z |
+| right | at +X looking -X | +Y | +Z |
+| top | above, looking down | +X | +Y |
+| iso | azimuth 45, elevation 35.3 | oblique | oblique |
+
+All four are **orthographic** and share one scale: every pixel is `world_per_px`. Front,
+right and top are an engineering drawing; read sizes from them, read shape from iso.
+Shading: one fixed light from front-left-above, plus darkened lines where depth jumps
+(those lines are part boundaries: count them).
+
+## 3. The loop, step by step
+
+1. **Pick**: `run_sample.py next` (or an id you were given). Ground truth is sealed in
+   `runs/ID/.sealed` and the manifest's gt_path. Never open either before `reveal`.
+2. **Look** at all eight images (Read them; the shaded front/right/top/iso matter most).
+3. **Measure, do not guess.** `measure.py --id ID --view front --rows 15 --cols 15`, and
+   the same for `right` and `top`. The interval lists give exact positions and widths of
+   legs, gaps, rims, steps and holes. A row that shows two intervals is two parts or a
+   gap; a width that changes smoothly over rows is a taper or a curve (record radius vs
+   height for a lathe profile).
+4. **Plan in writing** (5 to 15 lines, as a comment at the top of the code): the parts,
+   how each is built (primitive / boolean / lathe / curve / array), each dimension with
+   the measurement it came from, symmetry, and what you could not see.
+5. **Build** parametric code (section 4).
+6. **Score**: `run_sample.py attempt --id ID --code attempt.py`. Read `compare.png`
+   (reference row, attempt row, diff row: green = missing in yours, red = extra in yours)
+   and the JSON: per-view IoU, depth agreement, far error, `dims_ratio`, `worst_regions`.
+7. **Patch the worst region only.** Fix what the worst view and the largest region point
+   at; keep everything that already matches. Decision table:
+   - `dims_ratio` not 1.0 on an axis -> an overall size or an outermost part is off on
+     that axis. Fix that first; it pollutes every other number.
+   - far error > 0 with a green blob -> a part is missing; red blob -> a part is extra or
+     misplaced. The region's view and position tell you which part.
+   - IoU high but depth agreement low in one view -> right outline, wrong distance from
+     that camera: something is at the wrong depth (e.g. a recessed panel, a shelf set
+     back, a hole not cut through).
+   - thin green/red rims all around -> sizes slightly off: re-measure, or use
+     `fit_params.py` (step 8).
+   - chamfer high while views look fine -> hidden geometry (a closed bottom vs open,
+     internal walls). Reason about what the views cannot show.
+8. **Fine-tune sizes** once the parts are right: `fit_params.py --id ID --code attempt.py
+   --params A,B,C` adjusts named top-level numbers against the visible silhouettes only.
+   Then score the fitted file as the next round.
+   Before any scored round, check locally for free: `mask_diff.py --id ID --code
+   attempt.py` renders your program and prints per-view IoU with red (missing) and blue
+   (extra) overlays. Scored rounds are capped at 8; local checks are not.
+   - **Thin parts (rods, spokes, hooks, balusters, 1 to 3 px wide)** decide the silhouette
+     score and Powell fits stall on them. Render the bulky parts once, then add the thin
+     parts with `rodraster.py` (an exact analytic raster of N-gon rods that matches the
+     rig to within 2 px) and coordinate-search the pixel XOR over all four views. Fit one
+     regular generator (count, start angle, pitch, radii, tilt) rather than each part.
+   - **Silhouettes near 1.0 but depth failing**: a hidden or recessed part. Grid the
+     suspect parameters against shading mismatch with `shade_grid.py`; the mismatch
+     count tracks depth error closely.
+9. **Stop** when the attempt passes, after 8 rounds, or when two rounds in a row gain
+   less than 0.5% (`stop` in the JSON says which).
+10. **Reveal and learn**: `run_sample.py reveal --id ID`, then read the ground-truth
+    program and write down what differed (a technique you did not think of, a
+    measurement you misread). If it did not pass, tag it:
+    `run_sample.py fail --id ID --tags missing_part,proportion --note "..."`.
+    Tags: proportion, missing_part, extra_part, boolean, orientation, position, curvature,
+    thin_feature, hidden_geometry, code_error, material, camera, other.
+11. **Bank a lesson** in `references/patterns.md` only when it fixed a failure seen at
+    least 3 times, or raised held-out scores when tested alone. One line of rule + one
+    line of why + (optionally) a snippet name. Never paste dataset code there.
+
+## 3b. Scripts
+
+| script | what it does |
+| --- | --- |
+| `run_sample.py` | next / brief / attempt / reveal / fail / status for one sample |
+| `measure.py` | row and column interval lists in world units for any view |
+| `mask_diff.py` | local render + per-view IoU and error overlay, no scored round |
+| `fit_coord.py` | coordinate search on total pixel XOR over 4 views; the default fitter for models with many parameters |
+| `fit_params.py` | Powell fit of named top-level numbers against visible silhouettes (stalls past ~8 parameters) |
+| `lathe_profile.py` | outer (r, z) profile of a round part straight from the front mask |
+| `rodraster.py` | exact analytic silhouette of N-gon rods for fast thin-part fits |
+| `shade_diff.py` / `shade_grid.py` | shading mismatch inside both silhouettes, and a grid search on it |
+| `score.py` | the scorer (rig 1.1); `validate_scorer.py` checks it is deterministic |
+| `shard_manager.py` | one dataset shard at a time: inspect, extract and seal, delete |
+
+## 4. How to write the program
+
+```python
+"""Plan: <parts, methods, measurements, assumptions>"""
+import bpy, bmesh, math
+# --- named dimensions (metres), each from a measurement ---
+BASE_W = 0.42   # front view, row z=0.01: [-0.21..0.21]
+...
+def base(): ...
+def legs(): ...
+base(); legs()
+```
+
+Rules that keep rounds cheap and scores honest:
+
+- Start from an empty scene (the rig resets it). Build only the object: no cameras,
+  lights, floors or helper objects left visible. Boolean cutters must be hidden
+  (`cutter.hide_render = True; cutter.hide_set(True)`) or deleted after applying.
+- One function per part, all sizes as named top-level constants (`NAME = number` on one
+  line each so `fit_params.py` can tune them).
+- Place parts in the reference frame: use the brief's bbox_min / bbox_max to anchor
+  (e.g. the floor is z = bbox_min.z, not 0, unless they coincide).
+- After setting `obj.location/scale/rotation`, call `bpy.context.view_layer.update()`
+  before reading `matrix_world` or bound boxes: they are stale until the depsgraph runs.
+- Prefer modifiers and bmesh over `bpy.ops` edit-mode toggles; they are faster and do not
+  depend on context. Primitive `bpy.ops.mesh.primitive_*_add` calls are fine.
+- Match visible resolution: a 6-sided cylinder in the reference is a hexagon, not a
+  smooth cylinder (count facets on the top view); smooth round parts need >= 48 segments
+  or the silhouette loses IoU.
+- Curves (bevel_depth) and text count as geometry; the rig evaluates modifiers.
+- Keep runtime under a few seconds. No file I/O, network or randomness without a seed.
+
+## 5. Reading the pictures well
+
+- Count before you build: legs, spokes, slats, steps, holes, facets. Off-by-one counts
+  are the most common miss.
+- A part's centre = middle of its interval; its size = interval width. Inner gaps give
+  spacing; spacing / count gives the pitch of an array.
+- For round objects use the top view: an outer ring + inner ring = wall thickness.
+- A lathe object (glass, vase, pot, bottle): take `measure.py --view front --rows 40`,
+  halve each width, and use (radius, z) pairs directly as the profile.
+- Depth lines (dark edges in the shaded views) inside a silhouette are where one part
+  stands in front of another: they reveal parts the silhouette hides.
+- Symmetric objects: model one side and mirror (or loop over ±1). Check the top view for
+  whether symmetry is 2-fold, 4-fold or n-fold.
+- If a feature is smaller than about 2 px, set it from typical real-world proportions
+  and say so in the plan.
+
+## 6. Photos and custom models (beyond the dataset)
+
+The same loop works for a real photo once you have masks and a camera:
+1. Ask for any known dimension and, if the back matters, a second photo.
+2. Segment the object to a mask; estimate an orthographic-ish view if the photo is a
+   straight-on product shot, otherwise estimate the camera from known sizes.
+3. Build parametrically, render the silhouette from the matched camera, overlay it on
+   the photo and tune named dimensions (fit_params works on any mask set).
+4. Hidden sides default to symmetry; list every assumption. Never claim hidden geometry
+   is accurate.
+Environment renders and custom models (spec sections 9 and 10) reuse the parametric
+style here; their scoring is visual, not geometric.
+
+## 7. Batch practice on the dataset
+
+```bash
+export HF_TOKEN=...                       # never print or commit it
+python skill/scripts/shard_manager.py inspect --shard 3dcodebench/factories_geo/samples-000.tar
+python skill/scripts/shard_manager.py next --limit 200   # download, extract, seal samples
+# work through: run_sample.py next / brief / attempt ... / reveal / fail
+python skill/scripts/shard_manager.py finish --shard <shard>   # delete the shard when done
+python skill/scripts/run_sample.py status                 # pass rate, failure rate, top tags
+```
+
+Held-out samples (10%, chosen by id hash) are for measuring only: never bank a lesson
+from one. Commit only aggregate tables (`evals/scoreboard.csv`); shards, sample code,
+renders and the manifest stay local (dataset licence CC BY-NC-SA 4.0, non-commercial).

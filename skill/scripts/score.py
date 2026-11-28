@@ -12,7 +12,8 @@ Both captures must share the reference frame (capture the attempt with
     ssim[view]      structural similarity of the shaded views     (reported)
     far_error[v]    share of the reference silhouette wrong by more than 2 px (a missing
                     or extra part, as opposed to outline jitter)
-    chamfer         symmetric mean point-to-surface distance / ref diagonal (pass/fail)
+    chamfer         symmetric mean distance from visible surface points of one model to
+                    the other model's surface, / ref diagonal          (pass/fail)
     fscore          F-score of surface points at 1% of diagonal    (pass/fail)
     vol_iou         voxel IoU of the inside/outside grids          (reported)
     ok              attempt program ran and produced geometry
@@ -34,6 +35,8 @@ import json
 import os
 
 import numpy as np
+
+from render_rig import VIEWS, view_basis  # noqa: E402  (same folder)
 
 PASS_SIL_IOU = 0.98
 PASS_CHAMFER = 0.01
@@ -91,8 +94,12 @@ def iou(a, b):
     return 1.0 if u == 0 else float(np.logical_and(a, b).sum() / u)
 
 
-def depth_agree(rm, am, rd, ad, diag, tol=DEPTH_TOL):
-    """Share of pixels covered by either view where both hit at nearly the same depth.
+def depth_agree(rm, am, rd, ad, diag, cos_ref=None, tol=DEPTH_TOL):
+    """Share of pixels covered by either view where both hit at nearly the same surface.
+
+    The depth gap is measured point-to-plane (depth difference times the cosine between
+    the reference surface normal and the view ray), so an oblique wall that is right to
+    within a millimetre is not punished for its long depth gradient.
 
     Catches errors silhouettes miss: a missing inner shelf, a hole that is too shallow,
     a part that is in the right outline but at the wrong distance from the camera."""
@@ -100,7 +107,10 @@ def depth_agree(rm, am, rd, ad, diag, tol=DEPTH_TOL):
     if u.sum() == 0:
         return 1.0
     both = rm & am
-    good = both & (np.abs(np.nan_to_num(rd) - np.nan_to_num(ad)) <= tol * diag)
+    gap = np.abs(np.nan_to_num(rd) - np.nan_to_num(ad))
+    if cos_ref is not None:
+        gap = gap * np.clip(cos_ref, 0.05, 1.0)
+    good = both & (gap <= tol * diag)
     return float(good.sum() / u.sum())
 
 
@@ -180,8 +190,10 @@ def score(ref_dir, att_dir, diff_dir=None):
     for v in VIEW_NAMES:
         res["sil_iou"][v] = round(iou(rv[f"{v}_mask"], av[f"{v}_mask"]), 5)
         res["far_error"][v] = round(far_error(rv[f"{v}_mask"], av[f"{v}_mask"]), 5)
+        fwd = view_basis(*VIEWS[v])[0]
+        cos_ref = np.abs(rv[f"{v}_normal"] @ fwd)
         res["depth_agree"][v] = round(depth_agree(rv[f"{v}_mask"], av[f"{v}_mask"], rv[f"{v}_depth"],
-                                                  av[f"{v}_depth"], frame["diag"]), 5)
+                                                  av[f"{v}_depth"], frame["diag"], cos_ref), 5)
         a = cv2.imread(os.path.join(ref_dir, f"view_{v}.png"), 0)
         b = cv2.imread(os.path.join(att_dir, f"view_{v}.png"), 0)
         res["ssim"][v] = round(ssim_gray(a, b), 4)
@@ -191,8 +203,12 @@ def score(ref_dir, att_dir, diff_dir=None):
     res["sil_iou_mean"] = round(float(np.mean(list(res["sil_iou"].values()))), 5)
     rg = np.load(os.path.join(ref_dir, "geometry.npz"))
     ag = np.load(os.path.join(att_dir, "geometry.npz"))
-    rp = sample_surface(rg["verts"], rg["faces"], N_SURFACE_SAMPLES)
-    ap_ = sample_surface(ag["verts"], ag["faces"], N_SURFACE_SAMPLES)
+    rvis, avis = os.path.join(ref_dir, "visible.npz"), os.path.join(att_dir, "visible.npz")
+    if os.path.exists(rvis) and os.path.exists(avis):  # visible surface only (rig >= 1.1)
+        rp, ap_ = np.load(rvis)["pts"], np.load(avis)["pts"]
+    else:
+        rp = sample_surface(rg["verts"], rg["faces"], N_SURFACE_SAMPLES)
+        ap_ = sample_surface(ag["verts"], ag["faces"], N_SURFACE_SAMPLES)
     ch, f, p, r, p95_ra, p95_ar = chamfer_fscore(rp, ap_, frame["diag"], (rg["verts"], rg["faces"]),
                                                  (ag["verts"], ag["faces"]))
     res.update(chamfer=round(ch, 6), fscore=round(f, 4), precision=round(p, 4), recall=round(r, 4),

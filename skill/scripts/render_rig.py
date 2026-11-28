@@ -8,6 +8,7 @@ What it writes to DIR:
     status.json     ok / error, traceback, timings, Blender version
     geometry.npz    world-space triangle mesh of every visible renderable object
     views.npz       per canonical view: mask, depth, normal (ray-cast, deterministic)
+    visible.npz     surface points visible from 14 outside directions (used for chamfer/F-score)
     occupancy.npz   inside/outside voxel grid in the frame cube (ray parity, 3-axis vote)
     frame.json      the normalisation frame (only written when --frame is not given)
     view_<name>.png shaded image per view (what Claude looks at)
@@ -32,7 +33,7 @@ import traceback
 
 import numpy as np
 
-RIG_VERSION = "rig-1.0"
+RIG_VERSION = "rig-1.1"
 
 # Canonical orthographic views: name -> (azimuth deg, elevation deg).
 # Azimuth 0 looks along +Y (camera sits at -Y, "front"), 90 looks along -X ("right").
@@ -44,6 +45,8 @@ VIEWS = {
 }
 ORTHO_MARGIN = 1.10  # view width = diagonal * margin
 OCC_RES = 48
+VIS_RES = 128
+VIS_MAX = 25000
 LIGHT_DIR = np.array([-0.45, -0.6, 0.66])
 LIGHT_DIR = LIGHT_DIR / np.linalg.norm(LIGHT_DIR)
 
@@ -168,6 +171,45 @@ def cast_view(bvh, frame, az, el, res):
     return mask, depth, normal, (fwd, right, up)
 
 
+def visible_points(bvh, frame, res=VIS_RES, max_pts=VIS_MAX):
+    """Points on the surface that can be seen from outside (14 directions: 6 axes + 8 corners).
+
+    The scorer compares these instead of all triangles, so faces buried inside another
+    part (an overlapping joint, a lid's hidden lip) neither help nor hurt: a replica is
+    judged on what can be seen or touched."""
+    from mathutils import Vector
+
+    dirs = []
+    for ax in range(3):
+        for sgn in (-1, 1):
+            d = np.zeros(3); d[ax] = sgn; dirs.append(d)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                dirs.append(np.array([sx, sy, sz]) / math.sqrt(3))
+    c = np.array(frame["center"])
+    w = frame["diag"] * 1.02
+    px = w / res
+    back = frame["diag"] * 2.0
+    pts = []
+    for fwd in dirs:
+        up0 = np.array([0.0, 0.0, 1.0]) if abs(fwd[2]) < 0.99 else np.array([0.0, 1.0, 0.0])
+        right = np.cross(fwd, up0); right /= np.linalg.norm(right)
+        up = np.cross(right, fwd)
+        dv = Vector(fwd.tolist())
+        for r in range(res):
+            base = c + up * ((res / 2 - (r + 0.5)) * px) - fwd * back
+            for col in range(res):
+                o = base + right * (((col + 0.5) - res / 2) * px)
+                loc = bvh.ray_cast(Vector(o.tolist()), dv, back * 2)[0]
+                if loc is not None:
+                    pts.append(tuple(loc))
+    pts = np.unique(np.round(np.array(pts), 9), axis=0) if pts else np.zeros((0, 3))
+    if len(pts) > max_pts:
+        pts = pts[np.random.default_rng(7).choice(len(pts), max_pts, replace=False)]
+    return pts
+
+
 def shade(mask, depth, normal, fwd, frame):
     """Simple deterministic shading: lambert from a fixed light + view-facing fill."""
     lam = np.clip(normal @ LIGHT_DIR, 0, 1)
@@ -270,6 +312,7 @@ def main(argv=None):
             save_png(os.path.join(args.out, f"view_{name}.png"), img)
             save_png(os.path.join(args.out, f"sil_{name}.png"), np.where(m, 0, 255).astype(np.uint8))
         np.savez_compressed(os.path.join(args.out, "views.npz"), **out)
+        np.savez_compressed(os.path.join(args.out, "visible.npz"), pts=visible_points(bvh, frame))
         if not args.no_occupancy:
             occ = occupancy(bvh, frame)
             np.savez_compressed(os.path.join(args.out, "occupancy.npz"), occ=occ)

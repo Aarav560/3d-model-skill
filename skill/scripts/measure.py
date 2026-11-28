@@ -40,6 +40,34 @@ def intervals(line):
     return list(zip(starts, ends))
 
 
+def shapes(m, u, w, px, hname, vname):
+    """Contours in world units: good for rotated parts, polygons (facet counts) and circles."""
+    import cv2
+
+    cs, hier = cv2.findContours(m.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    if hier is None:
+        return
+    order = sorted(range(len(cs)), key=lambda i: -cv2.contourArea(cs[i]))
+    print(f"\ncontours (outer + holes), {hname}/{vname} world coords, angle = degrees CCW from +{hname}:")
+    for i in order[:12]:
+        c = cs[i]
+        area = cv2.contourArea(c)
+        if area < 6:
+            continue
+        kind = "hole" if hier[0][i][3] >= 0 else "outer"
+        (cx, cy), (bw, bh), ang = cv2.minAreaRect(c)
+        if bw < bh:
+            bw, bh, ang = bh, bw, ang + 90
+        ang = -ang % 180  # image y is down; report CCW from +right in world
+        poly = cv2.approxPolyDP(c, max(1.0, 0.01 * cv2.arcLength(c, True)), True)
+        (ccx, ccy), rad = cv2.minEnclosingCircle(c)
+        circ = area / (np.pi * rad * rad) if rad > 0 else 0
+        pts = " ".join(f"({u(x):.4g},{w(y):.4g})" for x, y in poly[:, 0][:10])
+        print(f"  {kind}: area={area * px * px:.5g} rect centre=({u(cx):.5g},{w(cy):.5g}) size={bw * px:.5g}x{bh * px:.5g}"
+              f" angle={ang:.1f}  circle centre=({u(ccx):.5g},{w(ccy):.5g}) r={rad * px:.5g} fill={circ:.2f}"
+              f"  polygon[{len(poly)}]: {pts}{' ...' if len(poly) > 10 else ''}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id")
@@ -49,6 +77,9 @@ def main():
     ap.add_argument("--view", default="front", choices=list(AXES))
     ap.add_argument("--rows", type=int, default=12)
     ap.add_argument("--cols", type=int, default=0)
+    ap.add_argument("--shapes", action="store_true",
+                    help="list outer contours: rotated bounding box (centre, size, angle), simplified polygon, "
+                         "circle fit; plus holes")
     a = ap.parse_args()
     if a.id:
         d = sample_dirs(a.id)
@@ -86,6 +117,8 @@ def main():
     print(f"extent {vname}: {w(rows[-1]) - px / 2:.5g} .. {w(rows[0]) + px / 2:.5g}  "
           f"(height {(rows[-1] - rows[0] + 1) * px:.5g})")
     print(f"area {m.sum() * px * px:.5g} (filled share of bbox {m.sum() / ((rows[-1] - rows[0] + 1) * (cols[-1] - cols[0] + 1)):.3f})")
+    if a.shapes:
+        shapes(m, u, w, px, hname, vname)
     if a.rows:
         print(f"\nrow profile ({vname} = ..., filled {hname} intervals):")
         for r in np.linspace(rows[0], rows[-1], a.rows).round().astype(int):
