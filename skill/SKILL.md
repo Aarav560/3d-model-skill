@@ -187,6 +187,17 @@ Rules that keep rounds cheap and scores honest:
   whether symmetry is 2-fold, 4-fold or n-fold.
 - If a feature is smaller than about 2 px, set it from typical real-world proportions
   and say so in the plan.
+- Read one pixel row of a shaded view as a run of face shades (front, side, edge,
+  crease, background). The width of a side-face run tells you how far one part stands
+  in front of the next; background pixels inside the silhouette are a real gap, such as a
+  lid that floats on two rests.
+- A thin XOR strip along one edge almost always means a small missing part (a column, a
+  moulding, a rest), not a face in the wrong place. Add the part. Never move a face that
+  covers a large share of a view just to close a strip: the silhouette rises and the
+  depth score falls, and shading can't warn you.
+- When silhouette and shading are good but the scored depth of one view stays low, look
+  for hidden geometry behind that view's largest face (an open cabinet, a recess that
+  runs to a back panel) before tuning anything.
 
 ## 6. Photos and custom models (beyond the dataset)
 
