@@ -14,3 +14,6 @@ All take `SKILL3D_HOME` from the environment.
 | `local_profile.py` | `ID top AZ [step]` | extents across a yawed part's axis, per axial bin (top view only) |
 | `string_grid.py` | `ID AZ TC IA IB` | histogram peaks of a string or wire grid inside an ellipse, in the part frame |
 | `orient.py` | `ID` | frame centre, pixel size, dims and principal axes of the top mask |
+| `depth_fingerprint.py` | `ID code.py "K=V,..." ...` | per candidate change, the fraction of each view's pixels whose depth would move past the scorer's tolerance; match it to your per-view depth errors |
+| `protrusion.py` | `ID render_dir Cx Cy Ax Ay Ux Uy tmax` | how far a part stands proud of a face along the face, reference vs yours, from the top silhouette |
+| `lathe_slope.py` | `ID render_dir view C A U rmax z_rim` | slope and integrated height of a turned surface (cone, dome, lid) per radius, inverted from reference shading |
