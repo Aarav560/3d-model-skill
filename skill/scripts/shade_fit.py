@@ -1,6 +1,6 @@
 # coordinate descent on shading error (sum |ref-ours| gray over shared mask, /1000) + XW * silhouette XOR, all four views
 import sys,cv2,numpy as np,tempfile,re,os
-sys.path.insert(0,'/home/claude/3d-model-skill/skill/scripts')
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from common import capture
 sid,code,params,out=sys.argv[1:5]; rounds=int(sys.argv[5]) if len(sys.argv)>5 else 2; XW=float(sys.argv[6]) if len(sys.argv)>6 else 0.3
 d=os.environ['SKILL3D_HOME']+'/runs/%s/ref/'%sid; RM=np.load(d+'masks.npz'); VW=('front','right','top','iso')
