@@ -139,3 +139,40 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
 
 - A pass is the only thing called accurate. Report the worst view's numbers, not the best.
 - vol_iou is not in the bar, but report it when a hidden cavity is guessed.
+
+## From blind set 2 (30 new objects, scored the same way)
+
+- **Snap, then re-score.** Fitted values that sit within a few tenths of a millimetre of a
+  round number (5 mm sizes, whole degrees, 0.5 mm radii) are usually the truth. Snapping cut
+  XOR by a fifth to a tenth on three objects and turned two stalled 0.976 rounds into passes.
+  Snap one group at a time and keep a snap only if XOR and shading both hold.
+- **Silhouette and shading pulling apart means the structure is wrong, not the numbers.**
+  When the outline wants one value and the shaded top view wants another (a chamfer against
+  a flat face, a smaller radius against a larger one, a longer handle against a shorter
+  one), stop fitting. It was a small step ring on a flat pan, a lip on a bowl rim, and a
+  handle that ends at the head face rather than running into it. Add the part, then fit.
+- **Crop the junctions.** A nearest-neighbour upscaled crop of reference and attempt side by
+  side at a part junction shows end conditions (where a handle stops, whether a collar
+  exists) that the silhouette hides. Cheaper than another fit.
+- **Segment counts can differ per part.** One object had 48-, 32- and 24-segment lathes.
+  When one view's depth sits just under the bar, sweep each lathe's count on its own.
+- **Evenly spaced radial bars have a mirror ambiguity.** With N bars at 360/N degrees, a
+  start angle of a and -a give the same front and right silhouettes. Only the top and iso
+  views tell them apart; check both before fitting anything else.
+- **Shading cannot see an offset along the view axis.** A cone raised off a face and the same
+  cone recessed into it have identical slopes, so identical shading. Decide which from the
+  silhouette of the views that see the face edge-on (a bump outside the face outline means
+  it stands proud). A lower shading score can come with lower depth agreement here; do not
+  spend a scored round on shading alone when parts sit on a face.
+- **Grids of strings or wires: decouple the grid origin from the frame.** Fitting a frame's
+  centre also moved the strings tied to it; give the grid its own origin and pitch, read
+  both from histogram peaks of the mask in the part frame (`diag/string_grid.py`).
+- **Chains: model pitch and phase explicitly.** Links spaced to fill a span exactly drift
+  in phase; place links at a fixed pitch from the top with a phase offset and a parity bit
+  for which orientation comes first, and fit those.
+- **Expect thin-wire objects to stay below the bar.** Birdcages, shopping carts, swing
+  chains and racket strings sat at silhouette IoU 0.35 to 0.93 even with the right parts:
+  sub-pixel wires light or miss pixel centres by fractions of a millimetre. Plan four rounds
+  for them, take the bulky parts to near 1.0 first, and log the fail honestly.
+- **A ring of evenly spread extra or missing dots round a round part's top-view outline is a
+  half-pixel radius error** (about 1% top IoU). Fix it before shading fits.

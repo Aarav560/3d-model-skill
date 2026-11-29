@@ -106,6 +106,11 @@ Shading: one fixed light from front-left-above, plus darkened lines where depth 
    - **Silhouettes near 1.0 but depth failing**: a hidden or recessed part. Grid the
      suspect parameters against shading mismatch with `shade_grid.py`; the mismatch
      count tracks depth error closely.
+   - **After any fit, snap** values that sit near round numbers and re-check locally;
+     it often gains more than another fitting pass.
+   - **When silhouette and shading want different values**, a part is missing or ends in
+     the wrong place. Crop reference and attempt side by side at the junctions
+     (`diag/render_views.py`) before fitting again.
 9. **Stop** when the attempt passes, after 8 rounds, or when two rounds in a row gain
    less than 0.5% (`stop` in the JSON says which).
 10. **Reveal and learn**: `run_sample.py reveal --id ID`, then read the ground-truth
@@ -130,6 +135,8 @@ Shading: one fixed light from front-left-above, plus darkened lines where depth 
 | `lathe_profile.py` | outer (r, z) profile of a round part straight from the front mask |
 | `rodraster.py` | exact analytic silhouette of N-gon rods for fast thin-part fits |
 | `shade_diff.py` / `shade_grid.py` | shading mismatch inside both silhouettes, and a grid search on it |
+| `shade_fit.py` | coordinate search on shading mismatch plus weighted XOR; the second fitter once silhouettes are close |
+| `diag/` | between-round helpers: per-variant shading and XOR scores, XOR and shading maps, row scans, side-by-side renders (see `diag/README.md`) |
 | `score.py` | the scorer (rig 1.1); `validate_scorer.py` checks it is deterministic |
 | `shard_manager.py` | one dataset shard at a time: inspect, extract and seal, delete |
 
