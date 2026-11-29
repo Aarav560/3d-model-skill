@@ -200,7 +200,7 @@ Rules that keep rounds cheap and scores honest:
   runs to a back panel) before tuning anything.
 
 - When silhouettes are near 0.99 and one view's depth is low, the wrong part is one no silhouette can see (a recessed panel behind a toe rail, a cone behind a raised surround, key tops under cheek blocks). Do not guess: list candidate hidden dimensions and run `diag/depth_fingerprint.py` on each. The candidate whose per-view fractions have the same shape as your per-view depth errors is the one to change. A candidate that would move a view the scorer says is already fine is ruled out.
-- If a scored change to a hidden face leaves that view's depth exactly unchanged, the face was wrong before and is still wrong: the truth is outside both positions by more than the tolerance. Move further in the same direction next, not back.
+- If a scored change to a hidden face leaves that view's depth exactly unchanged, the face was wrong before and is still wrong: the truth lies outside the tolerance window around both positions. Pick the next test outside both windows (further on, or between them if they are more than two tolerances apart), and use the 3D scores (chamfer, F-score) to tell which way: they improve when the face moves toward the truth even while depth agreement stays flat.
 - For turned parts, `diag/protrusion.py` reads how far each radius stands proud of the face from the top view, and `diag/lathe_slope.py` reads the surface slope per radius from shading. Run `lathe_slope.py` on your own render too (`SELF=1`): steep walls and steps are invisible to it, so compare the two runs bin by bin rather than trusting absolute heights.
 
 ## 6. Photos and custom models (beyond the dataset)
