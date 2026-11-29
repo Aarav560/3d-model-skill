@@ -10,10 +10,10 @@ and delete the shard when its samples are finished.
 Needs HF_TOKEN in the environment (never printed or stored) and, for gated datasets,
 an accepted access request on the dataset page made by the token's owner.
 
-NOT YET RUN AGAINST THE REAL DATASET: Hugging Face was unreachable from the machine
-this was written on. Run `inspect` on the first shard before `next`, and check that the
-grouping (one sample = files sharing a key) and the code-file detection match what the
-tar really holds. Adjust --code-ext / --key-mode if they do not.
+Checked against the real dataset (2026-11-29, 3dcodebench shards): every sample is one top-level folder,
+`<Key>/{code.py, meta.json, captions.json, renders/view_0[0-3].png, renders/object.glb}`, so samples are
+grouped by the first path component (`--key-mode top`, the default). The repo is public: HF_TOKEN is used
+when set (higher rate limits) but is not required.
 """
 from __future__ import annotations
 
@@ -29,15 +29,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import DATA, PY, RUNS, SCRIPTS, db, sample_dirs  # noqa: E402
 
 DEFAULT_REPO = "3dcodeverse/3dcodeverse-2m"
-DEFAULT_SUBSETS = ["3dcodebench/factories_geo", "3dcodebench/factories_tex", "3dcodebench/instances_geo",
-                   "thingiverse/blender_5_0", "thingiverse/blender_5_1_2_parametric"]
+# Set A (approved 2026-11-29, ~35.7 GB): factories_geo, factories_tex, instances_tex (+ pair_renders, image-only)
+DEFAULT_SUBSETS = ["3dcodebench/factories_geo", "3dcodebench/factories_tex", "3dcodebench/instances_tex"]
 
 
 def token():
-    t = os.environ.get("HF_TOKEN")
-    if not t:
-        sys.exit("HF_TOKEN is not set (export it in your shell; never commit it)")
-    return t
+    """HF_TOKEN if set (never printed or stored); None works for the public 3dcodeverse repo."""
+    return os.environ.get("HF_TOKEN") or None
 
 
 def list_shards(repo, subset=None):
@@ -77,6 +75,8 @@ def metadata_for(repo, shard):
 
 def sample_key(member_name, mode):
     base = os.path.basename(member_name)
+    if mode == "top":     # real 3dcodebench layout: <Key>/code.py, <Key>/renders/...
+        return member_name.split(os.sep)[0]
     if mode == "dir":
         return os.path.dirname(member_name) or base.split(".")[0]
     return os.path.join(os.path.dirname(member_name), base.split(".")[0])
@@ -150,7 +150,8 @@ def cmd_next(a):
     n = 0
     prepared = 0
     for key, files in sorted(groups.items()):
-        code = [f for f in files if f.endswith(a.code_ext) and is_blender_program(f)]
+        code = sorted((f for f in files if f.endswith(a.code_ext) and is_blender_program(f)),
+                      key=lambda f: (os.path.basename(f) != "code.py", len(f)))   # the sample's entry program first
         if not code:
             continue
         n += 1
@@ -158,7 +159,7 @@ def cmd_next(a):
             continue
         sid = f"{os.path.dirname(shard).replace('/', '_')}__{key.replace('/', '_')}"
         row = meta.get(os.path.basename(key)) or meta.get(key) or {}
-        cat = next((str(row[c]) for c in ("category", "class", "label", "factory", "object_type") if c in row), None)
+        cat = next((str(row[c]) for c in ("category", "class", "label", "factory", "object_type", "name") if c in row), None)
         import subprocess
 
         subprocess.run([PY, os.path.join(SCRIPTS, "run_sample.py"), "prepare", "--id", sid, "--gt", code[0],
@@ -215,7 +216,7 @@ def main():
     p = sp.add_parser("list"); p.add_argument("--subset")
     p = sp.add_parser("inspect"); p.add_argument("--shard", required=True)
     p = sp.add_parser("next"); p.add_argument("--subset"); p.add_argument("--limit", type=int, default=200)
-    p.add_argument("--code-ext", default=".py"); p.add_argument("--local-tar"); p.add_argument("--key-mode", choices=["stem", "dir"], default="stem")
+    p.add_argument("--code-ext", default=".py"); p.add_argument("--local-tar"); p.add_argument("--key-mode", choices=["top", "stem", "dir"], default="top")
     p = sp.add_parser("finish"); p.add_argument("--shard", required=True); p.add_argument("--force", action="store_true")
     sp.add_parser("progress")
     a = ap.parse_args()
