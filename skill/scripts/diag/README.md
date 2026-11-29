@@ -13,6 +13,7 @@ All take `SKILL3D_HOME` from the environment.
 | `row_scan.py` | `ID view z0 z1` | reference mask runs per row, in world coordinates |
 | `local_profile.py` | `ID top AZ [step]` | extents across a yawed part's axis, per axial bin (top view only) |
 | `string_grid.py` | `ID AZ TC IA IB` | histogram peaks of a string or wire grid inside an ellipse, in the part frame |
+| `grid_profile.py` | `ID view ANGLE u\|v LO HI [--range=A,B] [code.py]` | wire positions along one axis of a rotated part frame, from the reference mask (and yours), with a comb fit of pitch and start |
 | `orient.py` | `ID` | frame centre, pixel size, dims and principal axes of the top mask |
 | `depth_fingerprint.py` | `ID code.py "K=V,..." ...` | per candidate change, the fraction of each view's pixels whose depth would move past the scorer's tolerance; match it to your per-view depth errors |
 | `protrusion.py` | `ID render_dir Cx Cy Ax Ay Ux Uy tmax` | how far a part stands proud of a face along the face, reference vs yours, from the top silhouette |
