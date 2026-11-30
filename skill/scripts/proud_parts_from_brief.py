@@ -79,18 +79,36 @@ def main():
     for axis, sign in ((0, 1), (0, -1), (1, 1), (1, -1)):
         parts = proud(cur, axis, sign, a.min_vox)[: a.max_parts]
         for comp in parts:
-            cand = cur & ~comp
+          for mode in ("prism", "remove"):
+            if mode == "prism":
+                # a knob or handle is prismatic: its outermost layers give its footprint on the face;
+                # proud voxels outside that footprint are hull bars no view could carve
+                o = np.moveaxis(comp, axis, -1)
+                o = o if sign > 0 else o[..., ::-1]
+                kk = np.arange(o.shape[-1])
+                top = np.where(o.any(-1), o.shape[-1] - 1 - np.argmax(o[..., ::-1], -1), -1)
+                outer = o & (kk[None, None, :] >= top.max() - 1)
+                foot = outer.any(-1)
+                bad = o & ~foot[..., None]
+                bad = bad if sign > 0 else bad[..., ::-1]
+                bad = np.moveaxis(bad, -1, axis)
+                if not bad.any():
+                    continue
+                cand = cur & ~bad
+            else:
+                cand = cur & ~comp
             cand = restore_outline(cur, cand, lo, vs, frame, masks, res, px)
             removed = int((cur & ~cand).sum())
             if removed < a.min_vox // 2:
                 continue
             c = J(cand, lo, vs, a.sigma)
             keep = c < cur_cost * (1 - a.margin)
-            rec = {"dir": [axis, sign], "vox": int(comp.sum()), "removed": removed, "cost": round(c, 1),
+            rec = {"dir": [axis, sign], "mode": mode, "vox": int(comp.sum()), "removed": removed, "cost": round(c, 1),
                    "before": round(cur_cost, 1), "kept": bool(keep)}
             log["tried"].append(rec); print(json.dumps(rec), flush=True)
             if keep:
                 cur, cur_cost = cand, c
+                break
     write_program(cur, lo, vs, a.sigma, a.out, "hull with phantom proud slabs trimmed")
     np.savez_compressed(a.out.replace(".py", "_occ.npz"), occ=cur, lo=lo, vs=vs)
     log["final_cost"] = round(cur_cost, 1)
