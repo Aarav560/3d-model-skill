@@ -118,6 +118,7 @@ def main():
     ap.add_argument("--sigma", type=float, default=0.6)
     ap.add_argument("--margin", type=float, default=0.03, help="keep an inset only if it lowers the iso cost by this share")
     ap.add_argument("--views", default="iso")
+    ap.add_argument("--start", default=None, help="a previous run's JSON log: start each face from its best and refine finely")
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]
     frame = json.load(open(os.path.join(ref, "frame.json")))
@@ -127,6 +128,11 @@ def main():
     base = judge(occ, lo, vs, a.sigma)
     log = {"base_cost": round(base, 1), "faces": []}
     cur = occ; cur_cost = base
+    prev = {}
+    if a.start:
+        for e in json.load(open(a.start)).get("faces", []):
+            if e.get("kept"):
+                prev[tuple(round(t) for t in e["normal"])] = e["best"]
     for fc in faces(occ, lo, vs, frame):
         vis = iso_sees(fc["n"], frame)
         ent = {"normal": fc["n"].tolist(), "iso_facing": round(vis, 3), "fill": round(fc["fill"], 3)}
@@ -137,11 +143,16 @@ def main():
         def cost(q):
             return judge(apply_inset(cur, lo, vs, fc, q["d"], q["wl"], q["wr"], q["wt"], q["wb"], q["k"]), lo, vs, a.sigma)
         best = dict(p); best_c = cur_cost
-        for d in (0.004, 0.008, 0.012, 0.016, 0.02, 0.025):
+        key_n = tuple(int(round(t)) for t in fc["n"])
+        if a.start:
+            if key_n not in prev:
+                ent["skipped"] = "no inset in the start log"; log["faces"].append(ent); continue
+            best = dict(prev[key_n]); best_c = cost(best)
+        for d in (() if a.start else (0.004, 0.008, 0.012, 0.016, 0.02, 0.025)):
             q = dict(p, d=d); c = cost(q)
             if c < best_c:
                 best, best_c = q, c
-        if best["d"] > 0:
+        if best["d"] > 0 and not a.start:
             for key, grid in (("wl", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)), ("wr", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)),
                               ("wt", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)), ("wb", (0.0, 0.008, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)),
                               ("k", (1, 2)), ("d", (best["d"] - 0.002, best["d"] + 0.002, best["d"] + 0.004))):
@@ -152,11 +163,11 @@ def main():
                     if c < best_c:
                         best, best_c = q, c
         if best["d"] > 0:   # local refinement of the rims and depth
+            rim = (-0.004, -0.002, -0.001, 0.001, 0.002, 0.004) if a.start else (-0.01, -0.005, 0.005, 0.01, 0.02)
+            dd = (-0.002, -0.001, 0.001, 0.002) if a.start else (-0.003, -0.0015, 0.0015, 0.003)
             for _ in range(3):
                 improved = False
-                for key, steps in (("wl", (-0.01, -0.005, 0.005, 0.01, 0.02)), ("wr", (-0.01, -0.005, 0.005, 0.01, 0.02)),
-                                   ("wt", (-0.01, -0.005, 0.005, 0.01, 0.02)), ("wb", (-0.01, -0.005, 0.005, 0.01, 0.02)),
-                                   ("d", (-0.003, -0.0015, 0.0015, 0.003))):
+                for key, steps in (("wl", rim), ("wr", rim), ("wt", rim), ("wb", rim), ("d", dd)):
                     for st_ in steps:
                         q = dict(best); q[key] = round(best[key] + st_, 4)
                         if q[key] < (0.0005 if key == "d" else 0.0):

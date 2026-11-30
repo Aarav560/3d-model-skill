@@ -63,7 +63,7 @@ def main():
     ap.add_argument("--sigma", type=float, default=0.6)
     ap.add_argument("--views", default="front,right,top,iso")
     ap.add_argument("--iters", type=int, default=3)
-    ap.add_argument("--band", type=int, default=2, help="pixels of the edge band carved along with a phantom piece")
+    ap.add_argument("--band", type=int, default=0, help="pixels of the edge band carved along with a phantom piece; 0 tries 1 and 2 and keeps the better")
     ap.add_argument("--max-cands", type=int, default=12)
     ap.add_argument("--min-gain", type=int, default=3, help="keep a carve only if it removes this many mismatched edge pixels")
     ap.add_argument("--min-px", type=int, default=12, help="ignore phantom pieces smaller than this (pixels)")
@@ -96,74 +96,86 @@ def main():
             st_ &= inner[w]
             tot += int((st_ & ~rawd[w]).sum()) + int((raw[w] & ~ndimage.binary_dilation(st_, iterations=2)).sum())
         return tot
-    e_cur = mismatch(occ); log.append({"edge_mismatch_hull": e_cur})
-    for it in range(a.iters):
-        removed_total = 0
-        for v in views:
-            G = np.argwhere(occ); P = G * vs + lo
-            zb, col, row, dep, ok = zbuffer(G, P, frame, v, res, px)
-            m = masks[f"{v}_mask"] & np.isfinite(zb)
-            # hull's own steps: neighbouring pixels whose depths differ by more than the rig's edge rule
-            zf = np.where(m, zb, np.nan)
-            step = np.zeros_like(m)
-            for dr, dc in ((0, 1), (1, 0)):
-                a1 = zf[: res - dr, : res - dc]; a2 = zf[dr:, dc:]
-                s = np.abs(a1 - a2) > jump
-                step[: res - dr, : res - dc] |= s; step[dr:, dc:] |= s
-            patches, npch = ndimage.label(m & ~edges[v])
-            cands = []
-            for pi in range(1, npch + 1):
-                pm = patches == pi
-                if not (pm & step).any():
-                    continue
-                pieces, nk = ndimage.label(pm & ~step)
-                if nk < 2:
-                    continue
-                med = ndimage.median(np.where(pm, zb, 0), pieces, range(1, nk + 1))
-                size = ndimage.sum(pm, pieces, range(1, nk + 1))
-                far = int(np.argmax(np.where(size >= a.min_px, med, -np.inf))) + 1
-                far_d = float(med[far - 1])
-                for k in range(1, nk + 1):
-                    if k == far or size[k - 1] < a.min_px or med[k - 1] > far_d - jump:
-                        continue
-                    pk = pieces == k
-                    ring = ndimage.binary_dilation(pk, iterations=3) & (pieces == far)
-                    tgt = float(np.median(zb[ring])) if ring.any() else far_d
-                    # also take the far half of the (dilated) edge band next to this piece, so the
-                    # surviving part ends at the middle of the brief's edge line, not a band's width out
-                    pk2 = ((ndimage.binary_dilation(pk, iterations=1) & pm) |
-                           (ndimage.binary_dilation(pk, iterations=a.band) & edges[v] & m)) & (zb < tgt - jump * 0.5)
-                    if pk2.any():
-                        cands.append((int(size[k - 1]), pk2, tgt - 0.005 * diag))
-            cands.sort(key=lambda c: -c[0])
-            for sz, pk2, tgt in cands[: a.max_cands]:
+    def run(occ, band):
+        log = []
+        e_cur = mismatch(occ); log.append({"edge_mismatch_hull": e_cur})
+        for it in range(a.iters):
+            removed_total = 0
+            for v in views:
                 G = np.argwhere(occ); P = G * vs + lo
-                col, row, dep = proj(P, frame, v, res, px)
-                ok = (col >= 0) & (col < res) & (row >= 0) & (row < res)
-                cut = np.zeros(len(G), bool)
-                cut[ok] = pk2[row[ok], col[ok]] & (dep[ok] < tgt)
-                if not cut.any():
-                    continue
-                new = occ.copy(); new[tuple(G[cut].T)] = False
-                Gc = G[cut]; Pc = Gc * vs + lo; need = np.zeros(len(Gc), bool)
-                Gn = np.argwhere(new); Pn = Gn * vs + lo
-                for w in VIEWS:
-                    cn, rn, _ = proj(Pn, frame, w, res, px)
-                    okn = (cn >= 0) & (cn < res) & (rn >= 0) & (rn < res)
-                    cov = np.zeros((res, res), bool); cov[rn[okn], cn[okn]] = True
-                    cc, rc, _ = proj(Pc, frame, w, res, px)
-                    okc = (cc >= 0) & (cc < res) & (rc >= 0) & (rc < res)
-                    lost = masks[f"{w}_mask"] & ~cov
-                    need[okc] |= lost[rc[okc], cc[okc]]
-                new[tuple(Gc[need].T)] = True
-                e_new = mismatch(new)
-                kept = e_new < e_cur - a.min_gain
-                log.append({"iter": it, "view": v, "piece_px": sz, "carved_vox": int(cut.sum() - need.sum()),
-                            "restored": int(need.sum()), "edge_mismatch": [e_cur, e_new], "kept": bool(kept)})
-                if kept:
-                    occ = new; e_cur = e_new; removed_total += int(cut.sum() - need.sum())
-        if removed_total == 0:
-            break
+                zb, col, row, dep, ok = zbuffer(G, P, frame, v, res, px)
+                m = masks[f"{v}_mask"] & np.isfinite(zb)
+                # hull's own steps: neighbouring pixels whose depths differ by more than the rig's edge rule
+                zf = np.where(m, zb, np.nan)
+                step = np.zeros_like(m)
+                for dr, dc in ((0, 1), (1, 0)):
+                    a1 = zf[: res - dr, : res - dc]; a2 = zf[dr:, dc:]
+                    s = np.abs(a1 - a2) > jump
+                    step[: res - dr, : res - dc] |= s; step[dr:, dc:] |= s
+                patches, npch = ndimage.label(m & ~edges[v])
+                cands = []
+                for pi in range(1, npch + 1):
+                    pm = patches == pi
+                    if not (pm & step).any():
+                        continue
+                    pieces, nk = ndimage.label(pm & ~step)
+                    if nk < 2:
+                        continue
+                    med = ndimage.median(np.where(pm, zb, 0), pieces, range(1, nk + 1))
+                    size = ndimage.sum(pm, pieces, range(1, nk + 1))
+                    far = int(np.argmax(np.where(size >= a.min_px, med, -np.inf))) + 1
+                    far_d = float(med[far - 1])
+                    for k in range(1, nk + 1):
+                        if k == far or size[k - 1] < a.min_px or med[k - 1] > far_d - jump:
+                            continue
+                        pk = pieces == k
+                        ring = ndimage.binary_dilation(pk, iterations=3) & (pieces == far)
+                        tgt = float(np.median(zb[ring])) if ring.any() else far_d
+                        # also take the far half of the (dilated) edge band next to this piece, so the
+                        # surviving part ends at the middle of the brief's edge line, not a band's width out
+                        pk2 = ((ndimage.binary_dilation(pk, iterations=1) & pm) |
+                               (ndimage.binary_dilation(pk, iterations=band) & edges[v] & m)) & (zb < tgt - jump * 0.5)
+                        if pk2.any():
+                            cands.append((int(size[k - 1]), pk2, tgt - 0.005 * diag))
+                cands.sort(key=lambda c: -c[0])
+                for sz, pk2, tgt in cands[: a.max_cands]:
+                    G = np.argwhere(occ); P = G * vs + lo
+                    col, row, dep = proj(P, frame, v, res, px)
+                    ok = (col >= 0) & (col < res) & (row >= 0) & (row < res)
+                    cut = np.zeros(len(G), bool)
+                    cut[ok] = pk2[row[ok], col[ok]] & (dep[ok] < tgt)
+                    if not cut.any():
+                        continue
+                    new = occ.copy(); new[tuple(G[cut].T)] = False
+                    Gc = G[cut]; Pc = Gc * vs + lo; need = np.zeros(len(Gc), bool)
+                    Gn = np.argwhere(new); Pn = Gn * vs + lo
+                    for w in VIEWS:
+                        cn, rn, _ = proj(Pn, frame, w, res, px)
+                        okn = (cn >= 0) & (cn < res) & (rn >= 0) & (rn < res)
+                        cov = np.zeros((res, res), bool); cov[rn[okn], cn[okn]] = True
+                        cc, rc, _ = proj(Pc, frame, w, res, px)
+                        okc = (cc >= 0) & (cc < res) & (rc >= 0) & (rc < res)
+                        lost = masks[f"{w}_mask"] & ~cov
+                        need[okc] |= lost[rc[okc], cc[okc]]
+                    new[tuple(Gc[need].T)] = True
+                    e_new = mismatch(new)
+                    kept = e_new < e_cur - a.min_gain
+                    log.append({"iter": it, "view": v, "piece_px": sz, "carved_vox": int(cut.sum() - need.sum()),
+                                "restored": int(need.sum()), "edge_mismatch": [e_cur, e_new], "kept": bool(kept)})
+                    if kept:
+                        occ = new; e_cur = e_new; removed_total += int(cut.sum() - need.sum())
+            if removed_total == 0:
+                break
+        return occ, log, e_cur
+
+    best = None
+    for band in ([1, 2] if a.band == 0 else [a.band]):
+        o_, l_, e_ = run(occ, band)
+        if best is None or e_ < best[2]:
+            best = (o_, l_ + [{"band": band, "final_edge_mismatch": e_}], e_)
+        else:
+            best[1].append({"band_tried": band, "final_edge_mismatch": e_})
+    occ, log, _ = best
     V, F = mesh(occ, lo, vs, a.sigma)
     data = base64.b64encode(zlib.compress(V.astype(np.float32).tobytes() + F.astype(np.int32).tobytes(), 9)).decode()
     src = PROGRAM.format(nv=len(V), nf=len(F), data=data).replace(
