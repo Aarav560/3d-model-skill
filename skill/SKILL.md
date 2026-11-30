@@ -166,7 +166,7 @@ cannot measure their depth.
 | `sfs_top.py` | experimental: height field from top-view shading (known rig shading); outlines and rims are right, basin depth is not reliable |
 | `carve_shading.py` | experimental: shading-consistent carving of the hull; helps chamfer, not depth; erodes silhouettes |
 | `extrude_from_brief.py` | one view's silhouette extruded across the bbox (open-through or prismatic objects) |
-| `vessel_from_brief.py` | open vessel: outer lathe from rows (smoothed), inner = normal offset by the wall, floor = bottom + wall |
+| `vessel_from_brief.py` | open vessel: outer lathe from rows (smoothed), inner = normal offset by the wall, floor = bottom + wall; `--cx/--z-top/--no-bbox-scale` for handled pans and pots |
 | `lathe2_from_brief.py` | body of revolution with appendages: trimmed circle axis, piecewise-linear profile, measured wall and floor (`--open top`), shells (`--open bottom`), solids (`--open none`), handle/spout tubes from the silhouettes |
 | `polygon_loft_from_brief.py` | rounded n-gon loft (jars, posts with flats): apothem from one view, corner extent from the other, corner radius per row |
 | `scoreboard.py` | best round per sample with worst-view numbers, written to `evals/scoreboard_hv1.csv` |

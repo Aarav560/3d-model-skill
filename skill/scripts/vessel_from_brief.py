@@ -45,17 +45,30 @@ bpy.context.scene.collection.objects.link(bpy.data.objects.new("vessel", me))
 '''
 
 
-def outer_profile(frame, masks, smooth, jump):
+def outer_profile(frame, masks, smooth, jump, bbox_scale=True, cx=None, z_top=None):
     res = masks["front_mask"].shape[0]
     px = frame["view_width"] / res
     c = frame["center"]
     F, R = masks["front_mask"], masks["right_mask"]
     rows = np.where(F.any(1) | R.any(1))[0]
-    r = (F[rows].sum(1) + R[rows].sum(1)) / 4 * px
+    res = F.shape[0]
+
+    def central(M, r):
+        """Width of the run containing the centre column (ignores handles and spouts)."""
+        on = np.where(M[r])[0]
+        if len(on) == 0:
+            return 0
+        runs = np.split(on, np.where(np.diff(on) > 1)[0] + 1)
+        mid = res / 2 if (cx is None or M is R) else (cx - frame["center"][0]) / px + res / 2
+        best = min(runs, key=lambda q: 0 if q[0] <= mid <= q[-1] else min(abs(q[0] - mid), abs(q[-1] - mid)))
+        return len(best)
+    cF = np.array([central(F, k) for k in rows]); cR = np.array([central(R, k) for k in rows])
+    r = (np.minimum(cF, cR) if not bbox_scale else (cF + cR) / 2) / 2 * px
     z = c[2] + (res / 2 - rows - 0.5) * px
     o = np.argsort(z); z, r = z[o], r[o]
-    rmax = (frame["bbox_max"][0] - frame["bbox_min"][0]) / 2
-    r = r * rmax / r.max()
+    if bbox_scale:
+        rmax = (frame["bbox_max"][0] - frame["bbox_min"][0]) / 2
+        r = r * rmax / r.max()
     cuts = [0] + [i for i in range(1, len(r)) if abs(r[i] - r[i - 1]) > jump] + [len(r)]
     out = r.copy()
     if smooth:
@@ -65,6 +78,10 @@ def outer_profile(frame, masks, smooth, jump):
                 if hi - lo >= 5:
                     out[i] = np.polyval(np.polyfit(z[lo:hi] - z[i], r[lo:hi], 2), 0)
     z0, z1 = frame["bbox_min"][2], frame["bbox_max"][2]
+    if z_top is not None:
+        keep = z <= z_top
+        out, z = out[keep], z[keep]
+        z1 = z_top
     pts = [(out[0], z0)] + list(zip(out, z)) + [(out[-1], z1)]
     return np.array(pts)
 
@@ -92,12 +109,15 @@ def main():
     ap.add_argument("--smooth", type=int, default=4)
     ap.add_argument("--jump", type=float, default=None, help="radius step treated as real (default 2 px)")
     ap.add_argument("--segments", type=int, default=96)
+    ap.add_argument("--z-top", type=float, default=None, help="rim height when handles/knobs rise above it")
+    ap.add_argument("--cx", type=float, default=None, help="body axis x when a handle makes the bbox off-centre")
+    ap.add_argument("--no-bbox-scale", action="store_true", help="handles/spouts widen the bbox: keep measured radii")
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]
     frame = json.load(open(os.path.join(ref, "frame.json")))
     masks = dict(np.load(os.path.join(ref, "masks.npz")))
     px = frame["view_width"] / masks["front_mask"].shape[0]
-    prof = outer_profile(frame, masks, a.smooth, a.jump or 2 * px)
+    prof = outer_profile(frame, masks, a.smooth, a.jump or 2 * px, not a.no_bbox_scale, a.cx, a.z_top)
     floor = a.floor_z if a.floor_z is not None else (a.foot_z if a.foot_z is not None else frame["bbox_min"][2]) + a.wall
     inner = inner_offset(prof, a.wall, floor)
     rim = (prof[-1, 0] + inner[-1, 0]) / 2 if len(inner) else prof[-1, 0]
@@ -110,7 +130,7 @@ def main():
     for p in sec[1:]:
         if abs(p[0] - clean[-1][0]) > 1e-7 or abs(p[1] - clean[-1][1]) > 1e-7:
             clean.append(p)
-    cx = (frame["bbox_min"][0] + frame["bbox_max"][0]) / 2
+    cx = a.cx if a.cx is not None else (frame["bbox_min"][0] + frame["bbox_max"][0]) / 2
     cy = (frame["bbox_min"][1] + frame["bbox_max"][1]) / 2
     open(a.out, "w").write(PROGRAM.format(seg=a.segments, cx=round(cx, 6), cy=round(cy, 6), wall=a.wall,
                                           floor=round(float(floor), 6), sec=clean))

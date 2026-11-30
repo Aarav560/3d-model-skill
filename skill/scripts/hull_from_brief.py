@@ -70,6 +70,8 @@ def carve(frame, masks, sub=2, pad=1):
     for k, z in enumerate(xs[2]):
         P = np.stack([X, Y, np.full_like(X, z - c[2])], -1)
         for v, (az, el) in VIEWS.items():
+            if not masks[f"{v}_mask"].any():
+                continue  # object thinner than the pixel pitch edge-on: this view carves nothing
             _, r, u = basis(az, el)
             col = np.floor(P @ r / px + res / 2).astype(int)
             row = np.floor(res / 2 - P @ u / px).astype(int)

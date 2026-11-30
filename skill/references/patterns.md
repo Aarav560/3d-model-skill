@@ -213,3 +213,10 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
   lines show it: measure the loop, then fit the depth on iso. Missing one cost a microwave 7.5% front depth.
 - **Duplicates exist in the shards** (identical masks under two factory names). Once one is revealed, the
   other must be skipped, not attempted.
+- **Vessels: wall = |bbox_min.z| when the bottom sits just below zero** (the shell was grown outward from a
+  profile with its floor at z = 0). Plate, plant pot and bowl passed first time with it; pans need a thinner
+  wall (3.5 mm). Handles: body on its own axis, rim cut below the handle, handle = hull outside the rim radius.
+- **Plinths sit ~2 cm behind the face between the side panels** (two cabinets); too shallow for an edge line.
+- **Unseen boards: assume ~2 cm, not the thinnest value**; a 1.4 cm miss on a back panel failed a whole view.
+- **Objects thinner than the pixel pitch edge-on** (rugs, flat stars) have empty front/right masks; extrude the
+  top view over the bbox height (both passed).
