@@ -91,7 +91,8 @@ def mesh(occ, lo, vs, sigma=0.0):
         from scipy import ndimage
 
         g = ndimage.gaussian_filter(g, sigma)
-    verts, faces, _, _ = marching_cubes(g, 0.5)
+    import os
+    verts, faces, _, _ = marching_cubes(g, float(os.environ.get("MESH_LEVEL", "0.5")))
     verts = (verts - 1) * vs + lo
     return verts.astype(np.float32), faces.astype(np.int32)
 

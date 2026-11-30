@@ -135,6 +135,8 @@ def main():
     ap.add_argument("--wall", type=float, default=0.002)
     ap.add_argument("--solid", action="store_true")
     ap.add_argument("--rods", action="store_true", help="also refit straight thin parts as round rods")
+    ap.add_argument("--voxel-shade", action="store_true", help="shade = hull clipped to the fitted cone, hollowed; keeps the hull outline")
+    ap.add_argument("--shade-delta", type=float, default=1.5, help="outer cone slack in voxels for --voxel-shade")
     ap.add_argument("--sigma", type=float, default=0.6, help="smoothing of the remaining hull mesh (voxels)")
     ap.add_argument("--fit", default=None, help="reuse a fit: 'ax,ay,az,dx,dy,dz,half_angle_deg,length' from a previous run")
     a = ap.parse_args()
@@ -225,6 +227,19 @@ def main():
     cut |= blob
     cut[tuple(bi[need].T)] = False
     occ2 = occ & ~cut
+    if a.voxel_shade:
+        # keep the shade inside the hull: hull-clipped outer cone (keeps the hull's exact outline),
+        # minus the hollow inside the inner wall; no separate shell mesh
+        B = np.argwhere(blob); Wb = B * vs + lo
+        relb = Wb - A; sb = relb @ d; rb = np.linalg.norm(relb - sb[:, None] * d, axis=1)
+        dl = a.shade_delta * vs
+        keep = (sb > -dl) & (rb < np.maximum(sb, 0) * math.tan(al) + dl)
+        occ2 = occ2.copy(); occ2[tuple(B[keep].T)] = True
+        Ga = np.argwhere(occ2); Wa = Ga * vs + lo
+        rela = Wa - A; sa2 = rela @ d; ra2 = np.linalg.norm(rela - sa2[:, None] * d, axis=1)
+        s_in = a.wall / math.sin(al) if al > 1e-3 else L
+        cav = (sa2 > s_in) & (ra2 < sa2 * math.tan(al) - a.wall / math.cos(al))
+        occ2[tuple(Ga[cav].T)] = False
     rinfo = []; rod_meshes = []
     if a.rods:
         from rod_parts import replace_rods
@@ -247,7 +262,10 @@ def main():
             e += int((mt & ~masks[f"{v}_mask"]).sum()) + int((full[v] & ~mt & masks[f"{v}_mask"]).sum())
         if best_e is None or e < best_e:
             best_e, s0 = e, (sv if sv > 0 else None)
-    v2, f2 = cone_mesh(A, d, al, L, a.wall, a.solid, s0=s0)
+    if a.voxel_shade:
+        v2, f2 = np.zeros((0, 3)), np.zeros((0, 3), int)
+    else:
+        v2, f2 = cone_mesh(A, d, al, L, a.wall, a.solid, s0=s0)
     V = np.vstack([v1, v2]).astype(np.float32); F = np.vstack([f1, f2 + len(v1)]).astype(np.int32)
     data = base64.b64encode(zlib.compress(V.tobytes() + F.tobytes(), 9)).decode()
     src = PROGRAM.format(nv=len(V), nf=len(F), data=data).replace(
