@@ -23,6 +23,9 @@ MANIFEST = os.path.join(EVALS, "manifest.sqlite")
 PY = sys.executable
 
 MAX_ROUNDS = 8
+BASE_RES = 256
+THIN_RES = 512    # wire, chain and string objects are scored at this resolution
+THIN_SHARE = 0.5  # ...when this share of some view's silhouette lies within 1.5 px of its edge at BASE_RES
 MIN_GAIN = 0.005  # stop after two consecutive rounds improving less than this
 
 FAILURE_TAGS = ("proportion", "missing_part", "extra_part", "boolean", "orientation", "position",
@@ -60,9 +63,39 @@ def split_for(sample_id: str) -> str:
     return "heldout" if h % 10 == 0 else "train"
 
 
-def capture(code: str, out: str, frame: str | None = None, res: int = 256, occupancy: bool = True,
+def frame_res(frame: str | None) -> int:
+    """Resolution a sample is scored at: res_px in its frame.json, else BASE_RES."""
+    if frame and os.path.exists(frame):
+        return int(json.load(open(frame)).get("res_px", BASE_RES))
+    return BASE_RES
+
+
+def thin_share(masks: dict) -> float:
+    """Largest share, over the views, of silhouette pixels within 1.5 px of the silhouette edge.
+
+    Read from the reference masks the attempter is shown anyway, never from ground truth.
+    Wire baskets, cages, chains and strung frames score 0.5-0.95; solid objects stay under 0.35."""
+    import cv2
+    import numpy as np
+
+    best = 0.0
+    for m in masks.values():
+        m = np.asarray(m).astype(np.uint8)
+        if m.sum() == 0:
+            continue
+        d = cv2.distanceTransform(m, cv2.DIST_L2, 5)
+        best = max(best, float((d[m > 0] <= 1.5).mean()))
+    return best
+
+
+def capture(code: str, out: str, frame: str | None = None, res: int | None = None, occupancy: bool = True,
             timeout: int = 600) -> dict:
-    """Run a program through the fixed rig in a separate process (programs are untrusted)."""
+    """Run a program through the fixed rig in a separate process (programs are untrusted).
+
+    With a frame and no res, the capture uses the frame's own resolution, so every tool that
+    renders an attempt against a reference matches the reference's pixel grid."""
+    if res is None:
+        res = frame_res(frame)
     cmd = [PY, os.path.join(SCRIPTS, "render_rig.py"), "--code", os.path.abspath(code), "--out",
            os.path.abspath(out), "--res", str(res)]
     if frame:

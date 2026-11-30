@@ -22,8 +22,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import (EVALS, FAILURE_TAGS, MAX_ROUNDS, MIN_GAIN, SKILL_VERSION, capture, combined,  # noqa: E402
-                    db, sample_dirs, split_for)
+from common import (BASE_RES, EVALS, FAILURE_TAGS, MAX_ROUNDS, MIN_GAIN, SKILL_VERSION, THIN_RES,  # noqa: E402
+                    THIN_SHARE, capture, combined, db, frame_res, sample_dirs, split_for, thin_share)
 from score import score  # noqa: E402
 
 VISIBLE = [f"{k}_{v}.png" for k in ("view", "sil") for v in ("front", "right", "top", "iso")]
@@ -32,7 +32,19 @@ VISIBLE = [f"{k}_{v}.png" for k in ("view", "sil") for v in ("front", "right", "
 def cmd_prepare(a):
     d = sample_dirs(a.id)
     os.makedirs(d["sealed"], exist_ok=True)
-    st = capture(a.gt, d["sealed"], res=a.res)
+    res = a.res or BASE_RES
+    st = capture(a.gt, d["sealed"], res=res)
+    thin = None
+    if st.get("ok") and a.res is None:
+        # Wire, chain and string objects: at 256 px a wire is one pixel wide and a one-pixel slip
+        # fails it whatever else is right, so they are re-captured and scored at THIN_RES.
+        import numpy as np
+
+        v = np.load(os.path.join(d["sealed"], "views.npz"))
+        thin = round(thin_share({k: v[k] for k in v.files if k.endswith("_mask")}), 3)
+        if thin >= THIN_SHARE:
+            res = THIN_RES
+            st = capture(a.gt, d["sealed"], res=res)
     con = db()
     split = a.split or split_for(a.id)
     if not st.get("ok"):
@@ -46,6 +58,10 @@ def cmd_prepare(a):
     for f in VISIBLE:
         shutil.copy(os.path.join(d["sealed"], f), os.path.join(d["ref"], f))
     frame = json.load(open(os.path.join(d["sealed"], "frame.json")))
+    frame["res_px"] = res
+    if thin is not None:
+        frame["thin_share"] = thin
+    json.dump(frame, open(os.path.join(d["sealed"], "frame.json"), "w"), indent=1)
     shutil.copy(os.path.join(d["sealed"], "frame.json"), os.path.join(d["ref"], "frame.json"))
     # Only the silhouette masks are copied: they are what the images show, so measure.py can read
     # exact sizes. Depth and normals stay sealed, so practice matches the photo setting.
@@ -58,8 +74,8 @@ def cmd_prepare(a):
         "bbox_dims_xyz": [round(x, 6) for x in frame["dims"]],
         "bbox_min": [round(x, 6) for x in frame["bbox_min"]],
         "bbox_max": [round(x, 6) for x in frame["bbox_max"]],
-        "view_width_world": round(frame["view_width"], 6), "res_px": a.res,
-        "world_per_px": round(frame["view_width"] / a.res, 7),
+        "view_width_world": round(frame["view_width"], 6), "res_px": res,
+        "world_per_px": round(frame["view_width"] / res, 7),
         "views": {"front": "camera at -Y looking +Y: screen right=+X, up=+Z",
                   "right": "camera at +X looking -X: screen right=+Y, up=+Z",
                   "top": "camera at +Z looking down: screen right=+X, up=+Y",
@@ -73,7 +89,8 @@ def cmd_prepare(a):
                 (a.id, a.shard, a.subset, a.category, split, "prepared", os.path.abspath(a.gt), 0,
                  st.get("blender_version"), time.time()))
     con.commit()
-    print(json.dumps({"id": a.id, "status": "prepared", "split": split, "t": st.get("wall")}))
+    print(json.dumps({"id": a.id, "status": "prepared", "split": split, "res_px": res, "thin_share": thin,
+                      "t": st.get("wall")}))
     return 0
 
 
@@ -84,7 +101,16 @@ def cmd_recapture(a):
                        () if a.all else (a.id,)).fetchall()
     for r in rows:
         d = sample_dirs(r["id"])
-        st = capture(r["gt_path"], d["sealed"], res=a.res)
+        fpath = os.path.join(d["sealed"], "frame.json")
+        old = json.load(open(fpath)) if os.path.exists(fpath) else {}
+        res = a.res or frame_res(fpath)
+        st = capture(r["gt_path"], d["sealed"], res=res)
+        if st.get("ok"):
+            fr = json.load(open(fpath))
+            fr["res_px"] = res
+            if "thin_share" in old:
+                fr["thin_share"] = old["thin_share"]
+            json.dump(fr, open(fpath, "w"), indent=1)
         print(json.dumps({"id": r["id"], "ok": st.get("ok"), "rig": st.get("rig_version")}))
 
 
@@ -139,7 +165,7 @@ def cmd_attempt(a):
     os.makedirs(adir, exist_ok=True)
     shutil.copy(a.code, os.path.join(adir, "code.py"))
     st = capture(os.path.join(adir, "code.py"), os.path.join(adir, "capture"),
-                 frame=os.path.join(d["sealed"], "frame.json"), res=a.res)
+                 frame=os.path.join(d["sealed"], "frame.json"))
     r = score(d["sealed"], os.path.join(adir, "capture"), os.path.join(adir, "diff"))
     r["combined"] = combined(r)
     r["round"] = rnd
@@ -261,17 +287,18 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("prepare"); p.add_argument("--id", required=True); p.add_argument("--gt", required=True)
     p.add_argument("--category"); p.add_argument("--shard"); p.add_argument("--subset"); p.add_argument("--split")
-    p.add_argument("--res", type=int, default=256)
+    p.add_argument("--res", type=int, default=None,
+                   help=f"force a resolution; default {BASE_RES}, or {THIN_RES} for wire/chain/string objects")
     p = sp.add_parser("next"); p.add_argument("--split")
     p = sp.add_parser("brief"); p.add_argument("--id", required=True)
     p = sp.add_parser("attempt"); p.add_argument("--id", required=True); p.add_argument("--code", required=True)
-    p.add_argument("--res", type=int, default=256); p.add_argument("--force", action="store_true")
+    p.add_argument("--force", action="store_true")
     p = sp.add_parser("reveal"); p.add_argument("--id", required=True)
     p = sp.add_parser("fail"); p.add_argument("--id", required=True); p.add_argument("--tags", required=True)
     p.add_argument("--note", default="")
     sp.add_parser("status")
     p = sp.add_parser("recapture"); p.add_argument("--id"); p.add_argument("--all", action="store_true")
-    p.add_argument("--res", type=int, default=256)
+    p.add_argument("--res", type=int, default=None, help="default: keep each sample's own resolution")
     a = ap.parse_args()
     return globals()[f"cmd_{a.cmd}"](a) or 0
 

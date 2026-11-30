@@ -28,7 +28,7 @@ if V == 'front' and Zv[2] < 0: Zv = -Zv
 ex = np.array([1.0, 0, 0]); ez = np.array([0, 0, 1.0]) if V == 'front' else np.array([0, 1.0, 0])
 H_, W_ = R.shape
 yy, xx = np.mgrid[0:H_, 0:W_]
-Xw = (xx + 0.5 - 128) / 256 * vw + cx; Zw = (cz if V == 'front' else cy) - (yy + 0.5 - 128) / 256 * vw
+Xw = (xx + 0.5 - W_ / 2) / W_ * vw + cx; Zw = (cz if V == 'front' else cy) - (yy + 0.5 - H_ / 2) / H_ * vw
 nb = int(RMAX / 0.001) + 1; rb = (np.arange(nb) + 0.5) * 0.001
 zr = np.full(nb, ZRIM)
 for it in range(6):
