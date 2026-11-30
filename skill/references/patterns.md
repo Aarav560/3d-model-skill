@@ -176,3 +176,14 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
   for them, take the bulky parts to near 1.0 first, and log the fail honestly.
 - **A ring of evenly spread extra or missing dots round a round part's top-view outline is a
   half-pixel radius error** (about 1% top IoU). Fix it before shading fits.
+
+## From the real dataset (harness-v1, shard 000)
+
+- **Hull first.** Round 1 = the visual hull of the four silhouettes. It passed every box-like object
+  outright (3 of 3: tank, door, fridge) and ranks the rest by how much depth is missing.
+- **Zero-thickness sheets are common.** A label sleeve around a bottle, a book cover bent round a
+  hollow spine and a bed skirt were all single sheets. Signs: one view is wider than another view can
+  explain (the sleeve is invisible edge-on), or a depth-edge line sits between a rail and a flat face
+  set back behind it. Model the sheet as a sheet, not as a solid filling the gap.
+- **Pixel-row profiles terrace.** A lathe built from one radius per silhouette row matches the masks
+  but fails top-view depth; fit a local quadratic per segment (split at real steps) before scoring.

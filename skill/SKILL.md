@@ -62,6 +62,23 @@ right and top are an engineering drawing; read sizes from them, read shape from 
 Shading: one fixed light from front-left-above, plus darkened lines where depth jumps
 (those lines are part boundaries: count them).
 
+## 2b. Triage: spend round 1 on the hull (real-data lesson, shard 000)
+
+Round 1 is always `hull_from_brief.py --id ID --out hull.py` (the four silhouettes carved into a voxel
+hull, embedded as a mesh). It costs no thought and tells you which route to take:
+
+| round-1 result | what it means | route |
+| --- | --- | --- |
+| passes | box-like solid (cabinets, doors, fridges, tanks) | done; reveal |
+| IoU ~1.0, depth 0.9-0.97 everywhere | smooth convex-ish solid | `hull_from_brief.py --sigma 1.5` (smoothed hull) |
+| IoU ~1.0, depth low in the views that look into it | open container, recesses, stacks | parametric build (section 4) |
+| front/right fine, top low | lathe or vessel | `lathe_from_brief.py`, then smooth the profile |
+| depth 0.15-0.75 in every view, organic outline | plants, animals, shells, rocks, cloth | smoothed hull once, then stop and log the fail honestly |
+
+On the first 20 real samples the hull alone passed 3 (all box-like), parametric builds passed 2 more
+(a basket and a book), and nothing organic passed. Don't spend 8 rounds on organics: these tools
+cannot measure their depth.
+
 ## 3. The loop, step by step
 
 1. **Pick**: `run_sample.py next` (or an id you were given). Ground truth is sealed in
@@ -138,7 +155,12 @@ Shading: one fixed light from front-left-above, plus darkened lines where depth 
 | `shade_fit.py` | coordinate search on shading mismatch plus weighted XOR; the second fitter once silhouettes are close |
 | `diag/` | between-round helpers: per-variant shading and XOR scores, XOR and shading maps, row scans, side-by-side renders (see `diag/README.md`) |
 | `score.py` | the scorer (rig 1.1); `validate_scorer.py` checks it is deterministic |
-| `shard_manager.py` | one dataset shard at a time: inspect, extract and seal, delete |
+| `shard_manager.py` | one dataset shard at a time: inspect, extract and seal, `extend` (more samples of the extracted shard), delete |
+| `hull_from_brief.py` | round-1 triage: visual hull from the 4 silhouettes; `--sigma` smooths it (noise-displaced shapes) |
+| `lathe_from_brief.py` | lathe with one profile vertex per silhouette row (smooth it afterwards: raw rows terrace) |
+| `sfs_top.py` | experimental: height field from top-view shading (known rig shading); outlines and rims are right, basin depth is not reliable |
+| `carve_shading.py` | experimental: shading-consistent carving of the hull; helps chamfer, not depth; erodes silhouettes |
+| `scoreboard.py` | best round per sample with worst-view numbers, written to `evals/scoreboard_hv1.csv` |
 
 ## 4. How to write the program
 

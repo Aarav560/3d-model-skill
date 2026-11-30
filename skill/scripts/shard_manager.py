@@ -6,6 +6,7 @@ and delete the shard when its samples are finished.
     python shard_manager.py next    [--subset ...] [--limit 200]   # fetch + prepare the next shard
     python shard_manager.py finish  --shard ...                    # prune + delete when all samples are done
     python shard_manager.py progress                               # which shards are done
+    python shard_manager.py extend  --shard ... [--limit 30]       # prepare more samples of the extracted shard
 
 Needs HF_TOKEN in the environment (never printed or stored) and, for gated datasets,
 an accepted access request on the dataset page made by the token's owner.
@@ -174,6 +175,37 @@ def cmd_next(a):
                       "minutes": round((time.time() - t0) / 60, 1)}))
 
 
+def cmd_extend(a):
+    """Prepare up to --limit more samples from a shard that is already extracted (one shard at a time)."""
+    import subprocess
+
+    con = db()
+    out = os.path.join(DATA, "extracted", a.shard.replace("/", "__"))
+    if not os.path.isdir(out):
+        sys.exit(f"{a.shard} is not extracted here")
+    have = {r["id"] for r in con.execute("SELECT id FROM samples WHERE shard=?", (a.shard,))}
+    groups = {}
+    for root, _dirs, files in os.walk(out):
+        for f in files:
+            full = os.path.join(root, f)
+            groups.setdefault(sample_key(os.path.relpath(full, out), "top"), []).append(full)
+    prepared = 0
+    for key, files in sorted(groups.items()):
+        sid = f"{os.path.dirname(a.shard).replace('/', '_')}__{key.replace('/', '_')}"
+        if sid in have:
+            continue
+        code = sorted((f for f in files if f.endswith(".py") and is_blender_program(f)),
+                      key=lambda f: (os.path.basename(f) != "code.py", len(f)))
+        if not code:
+            continue
+        if prepared >= a.limit:
+            break
+        subprocess.run([PY, os.path.join(SCRIPTS, "run_sample.py"), "prepare", "--id", sid, "--gt", code[0],
+                        "--shard", a.shard, "--subset", os.path.dirname(a.shard)], timeout=900)
+        prepared += 1
+    print(json.dumps({"shard": a.shard, "newly_prepared": prepared}))
+
+
 def prune_sample(sid):
     """Keep scores, attempt code and small images; drop heavy capture files and sealed geometry."""
     d = sample_dirs(sid)
@@ -219,6 +251,7 @@ def main():
     p.add_argument("--code-ext", default=".py"); p.add_argument("--local-tar"); p.add_argument("--key-mode", choices=["top", "stem", "dir"], default="top")
     p = sp.add_parser("finish"); p.add_argument("--shard", required=True); p.add_argument("--force", action="store_true")
     sp.add_parser("progress")
+    p = sp.add_parser("extend"); p.add_argument("--shard", required=True); p.add_argument("--limit", type=int, default=30)
     a = ap.parse_args()
     globals()[f"cmd_{a.cmd}"](a)
 
