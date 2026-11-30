@@ -165,6 +165,7 @@ cannot measure their depth.
 | `carve_shading.py` | experimental: shading-consistent carving of the hull; helps chamfer, not depth; erodes silhouettes |
 | `extrude_from_brief.py` | one view's silhouette extruded across the bbox (open-through or prismatic objects) |
 | `vessel_from_brief.py` | open vessel: outer lathe from rows (smoothed), inner = normal offset by the wall, floor = bottom + wall |
+| `polygon_loft_from_brief.py` | rounded n-gon loft (jars, posts with flats): apothem from one view, corner extent from the other, corner radius per row |
 | `scoreboard.py` | best round per sample with worst-view numbers, written to `evals/scoreboard_hv1.csv` |
 
 ## 4. How to write the program
