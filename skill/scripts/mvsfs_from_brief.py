@@ -107,11 +107,30 @@ def solve_view(obs, mask, px, Lv, h_hull, w_s, rim_w=50.0, iters=60):
     return out, rms
 
 
+def restore_outline(before, after, lo, vs, frame, masks, res, px):
+    """Put back removed voxels that some view needs to keep its outline."""
+    Gc = np.argwhere(before & ~after); Pc = Gc * vs + lo
+    Gn = np.argwhere(after); Pn = Gn * vs + lo; c = np.array(frame["center"])
+    need = np.zeros(len(Gc), bool)
+    for w in VIEWS:
+        _, r, u = basis(*VIEWS[w])
+        cn = np.floor((Pn - c) @ r / px + res / 2).astype(int); rn = np.floor(res / 2 - (Pn - c) @ u / px).astype(int)
+        okn = (cn >= 0) & (cn < res) & (rn >= 0) & (rn < res)
+        cov = np.zeros((res, res), bool); cov[rn[okn], cn[okn]] = True
+        cc = np.floor((Pc - c) @ r / px + res / 2).astype(int); rc = np.floor(res / 2 - (Pc - c) @ u / px).astype(int)
+        okc = (cc >= 0) & (cc < res) & (rc >= 0) & (rc < res)
+        lost = masks[f"{w}_mask"] & ~cov
+        need[okc] |= lost[rc[okc], cc[okc]]
+    out = after.copy(); out[tuple(Gc[need].T)] = True
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--sub", type=int, default=2)
     ap.add_argument("--w-smooth", type=float, default=0.05)
+    ap.add_argument("--keep-outline", action="store_true", help="restore carved voxels any view needs for its outline")
     ap.add_argument("--margin", type=float, default=1.0, help="voxels kept in front of each solved surface")
     ap.add_argument("--views", default="front,right,top,iso")
     ap.add_argument("--iters", type=int, default=1)
@@ -146,8 +165,11 @@ def main():
             dd = (t_s - t_h)[m]
             info["views"][v] = {"rms": round(rms, 4), "mean_push": round(float(np.nanmean(dd)), 5),
                                 "max_push": round(float(np.nanmax(dd)), 5), "carved": int(front.sum())}
+        prev = occ
         occ = occ & ~cut
         occ = ndimage.binary_opening(occ, iterations=1) | (occ & ndimage.binary_erosion(occ))  # drop flecks
+        if a.keep_outline:
+            occ = restore_outline(prev, occ, lo, vs, frame, masks, res, px)
     info["final_voxels"] = int(occ.sum())
     v, f = mesh(occ, lo, vs, a.sigma)
     data = base64.b64encode(zlib.compress(v.tobytes() + f.tobytes(), 9)).decode()

@@ -121,6 +121,7 @@ def main():
     ap.add_argument("--unseen-inset", type=float, default=0.0,
                     help="inset (m) for large flat faces no view sees, e.g. 0.012 for a cabinet back; 0 leaves them flat")
     ap.add_argument("--unseen-rim", type=float, default=0.02)
+    ap.add_argument("--max-rim", type=float, default=0.08, help="rims wider than this are not real frames; a search that wants one is overfitting")
     ap.add_argument("--start", default=None, help="a previous run's JSON log: start each face from its best and refine finely")
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]
@@ -195,7 +196,7 @@ def main():
                 for key, steps in (("wl", rim), ("wr", rim), ("wt", rim), ("wb", rim), ("d", dd)):
                     for st_ in steps:
                         q = dict(best); q[key] = round(best[key] + st_, 4)
-                        if q[key] < (0.0005 if key == "d" else 0.0):
+                        if q[key] < (0.0005 if key == "d" else 0.0) or (key != "d" and q[key] > a.max_rim):
                             continue
                         c = cost(q)
                         if c < best_c:
