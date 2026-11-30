@@ -206,3 +206,10 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
   show in iso; size them by iso XOR (coffee table feet).
 - **All four views perfect but F-score low** means surfaces no view sees (a hollow underside on a
   ceiling fixture). Nothing to measure; use the category prior and say so.
+- **Views perfect, F-score low, chamfer high: an open underside.** A pot lid passed (F 0.62 -> 1.0) once
+  built as an open lathe surface with a thin solidify; ceiling fixtures and cabinets showed the same sign.
+- **A closed loop of darkened lines inside a flat face is a recess or a step** of at least 2% of the
+  diagonal (the rig's edge threshold). Shading of the recess floor is identical to the face, so only those
+  lines show it: measure the loop, then fit the depth on iso. Missing one cost a microwave 7.5% front depth.
+- **Duplicates exist in the shards** (identical masks under two factory names). Once one is revealed, the
+  other must be skipped, not attempted.

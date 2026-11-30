@@ -26,7 +26,7 @@ keys = ["id", "split", "status", "rounds", "best_round", "pass", "sil_iou_min", 
         "chamfer", "fscore", "combined", "tags"]
 with open(a.out, "w", newline="") as f:
     w = csv.DictWriter(f, keys); w.writeheader(); w.writerows(rows)
-tried = [r for r in rows if r["rounds"]]
+tried = [r for r in rows if r["rounds"] and r["status"] != "skipped"]
 p = sum(bool(r.get("pass")) for r in tried)
 print(f"attempted {len(tried)}  passed {p}  fail rate {100 * (1 - p / max(1, len(tried))):.1f}%")
 for r in rows:
