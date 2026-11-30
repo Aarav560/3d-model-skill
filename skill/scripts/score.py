@@ -114,7 +114,7 @@ def depth_agree(rm, am, rd, ad, diag, cos_ref=None, tol=DEPTH_TOL):
     return float(good.sum() / u.sum())
 
 
-def far_error(rm, am, px_tol=FAR_PX):
+def far_error(rm, am, px_tol=None):
     """Share of the reference silhouette that is wrong by more than px_tol pixels.
 
     Outline jitter (a slightly wrong size) stays within a pixel or two of the other
@@ -122,6 +122,8 @@ def far_error(rm, am, px_tol=FAR_PX):
     wrong place leaves pixels far from the other silhouette and is counted."""
     import cv2
 
+    if px_tol is None:  # FAR_PX is in 256-px pixels; keep the same world distance at any resolution
+        px_tol = FAR_PX * rm.shape[0] / 256
     ref_area = max(1, int(rm.sum()))
     far = 0
     for a, b in ((rm, am), (am, rm)):
@@ -184,6 +186,10 @@ def score(ref_dir, att_dir, diff_dir=None):
         return zero
     rv = np.load(os.path.join(ref_dir, "views.npz"))
     av = np.load(os.path.join(att_dir, "views.npz"))
+    if rv["front_mask"].shape != av["front_mask"].shape:
+        zero["error"] = (f"attempt captured at {av['front_mask'].shape[0]} px but the reference is "
+                         f"{rv['front_mask'].shape[0]} px; capture with the reference frame's res_px")
+        return zero
     res = {"ok": True, "sil_iou": {}, "depth_agree": {}, "far_error": {}, "ssim": {}}
     import cv2
 

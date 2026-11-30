@@ -21,7 +21,8 @@ def rod_xsec(d, ng=32):
     e1 = np.cross(d, t); e1 /= np.linalg.norm(e1); e2 = np.cross(d, e1)
     a = 2 * np.pi * np.arange(ng) / ng
     return np.cos(a)[:, None] * e1 + np.sin(a)[:, None] * e2
-def rast(a, b, r, view, frame, res=256, ng=32):
+def rast(a, b, r, view, frame, res=None, ng=32):
+    res = res or int(frame.get("res_px", 256))
     f, rt, up = basis(*ANG[view]); c = np.array(frame["center"]); px = frame["view_width"] / res
     a = np.asarray(a, float); b = np.asarray(b, float); d = b - a
     X = rod_xsec(d, ng) * r

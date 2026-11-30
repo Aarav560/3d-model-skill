@@ -174,41 +174,40 @@ Rules that keep rounds cheap and scores honest:
 
 ## 5. Reading the pictures well
 
-- Count before you build: legs, spokes, slats, steps, holes, facets. Off-by-one counts
-  are the most common miss.
-- A part's centre = middle of its interval; its size = interval width. Inner gaps give
-  spacing; spacing / count gives the pitch of an array.
-- For round objects use the top view: an outer ring + inner ring = wall thickness.
-- A lathe object (glass, vase, pot, bottle): take `measure.py --view front --rows 40`,
-  halve each width, and use (radius, z) pairs directly as the profile.
-- Depth lines (dark edges in the shaded views) inside a silhouette are where one part
-  stands in front of another: they reveal parts the silhouette hides.
-- Symmetric objects: model one side and mirror (or loop over ±1). Check the top view for
-  whether symmetry is 2-fold, 4-fold or n-fold.
-- If a feature is smaller than about 2 px, set it from typical real-world proportions
-  and say so in the plan.
-- Read one pixel row of a shaded view as a run of face shades (front, side, edge,
-  crease, background). The width of a side-face run tells you how far one part stands
-  in front of the next; background pixels inside the silhouette are a real gap, such as a
-  lid that floats on two rests.
-- A thin XOR strip along one edge almost always means a small missing part (a column, a
-  moulding, a rest), not a face in the wrong place. Add the part. Never move a face that
-  covers a large share of a view just to close a strip: the silhouette rises and the
-  depth score falls, and shading can't warn you.
-- When silhouette and shading are good but the scored depth of one view stays low, look
-  for hidden geometry behind that view's largest face (an open cabinet, a recess that
-  runs to a back panel) before tuning anything.
+### 5a. Measuring from the views
 
+- Count before you build: legs, spokes, slats, steps, holes, facets. Off-by-one counts are the most common miss.
+- A part's centre = middle of its interval; its size = interval width. Inner gaps give spacing; spacing / count gives the pitch of an array.
+- For round objects use the top view: an outer ring + inner ring = wall thickness.
+- A lathe object (glass, vase, pot, bottle): take `measure.py --view front --rows 40`, halve each width, and use (radius, z) pairs directly as the profile.
+- Depth lines (dark edges in the shaded views) inside a silhouette are where one part stands in front of another: they reveal parts the silhouette hides.
+- Symmetric objects: model one side and mirror (or loop over ±1). Check the top view for whether symmetry is 2-fold, 4-fold or n-fold.
+- If a feature is smaller than about 2 px, set it from typical real-world proportions and say so in the plan.
+- Read one pixel row of a shaded view as a run of face shades (front, side, edge, crease, background). The width of a side-face run tells you how far one part stands in front of the next; background pixels inside the silhouette are a real gap, such as a lid that floats on two rests.
+- A thin XOR strip along one edge almost always means a small missing part (a column, a moulding, a rest), not a face in the wrong place. Add the part. Never move a face that covers a large share of a view just to close a strip: the silhouette rises and the depth score falls, and shading can't warn you.
+- When moving an existing part to cover a reference-only strip makes other views worse, the reference has both parts: keep the first and add a second.
+
+### 5b. When a view's depth is low
+
+Silhouettes can be right while a face sits at the wrong depth. Work down this list in order.
+
+- When silhouette and shading are good but the scored depth of one view stays low, look for hidden geometry behind that view's largest face (an open cabinet, a recess that runs to a back panel) before tuning anything.
 - When silhouettes are near 0.99 and one view's depth is low, the wrong part is one no silhouette can see (a recessed panel behind a toe rail, a cone behind a raised surround, key tops under cheek blocks). Do not guess: list candidate hidden dimensions and run `diag/depth_fingerprint.py` on each. The candidate whose per-view fractions have the same shape as your per-view depth errors is the one to change. A candidate that would move a view the scorer says is already fine is ruled out.
 - If a scored change to a hidden face leaves that view's depth exactly unchanged, the face was wrong before and is still wrong: the truth lies outside the tolerance window around both positions. Pick the next test outside both windows (further on, or between them if they are more than two tolerances apart), and use the 3D scores (chamfer, F-score) to tell which way: they improve when the face moves toward the truth even while depth agreement stays flat.
-- When every view sits just under the depth bar and the big parts are confirmed, fix each small part whose shading still disagrees (a vent, a cap, a knob), its shape and tilt as well as its position. A position fingerprint can call such a part negligible while its wrong shape still costs half a point of depth in every view.
 - When one view's depth is far off and stays exactly the same across rounds, fingerprint each large face in that view with a move bigger than the tolerance. The face whose fraction pattern matches the per-view errors is the culprit; let the 3D scores and any weak shading minimum pick the direction.
-- When moving an existing part to cover a reference-only strip makes other views worse, the reference has both parts: keep the first and add a second.
-- Fingerprint a silhouette fix before submitting it. If it improves XOR a lot but moves a fifth of a view's depth, split it and submit first the part that moves no depth.
-- When a round changed several things, do not credit its depth gain to any one of them. Fingerprint each change on its own before reasoning from score history; two positions of a face can both sit inside the tolerance, and then moving it further only breaks it.
 - When no single candidate explains a view's depth error, list every full-width strip in that view (a plinth, a rail, a see-through gap between two panels, a shelf or keybed edge) and fingerprint them together. Each can be 2 to 4 percent of the view and look negligible alone.
+- When a round changed several things, do not credit its depth gain to any one of them. Fingerprint each change on its own before reasoning from score history; two positions of a face can both sit inside the tolerance, and then moving it further only breaks it.
+- Fingerprint a silhouette fix before submitting it. If it improves XOR a lot but moves a fifth of a view's depth, split it and submit first the part that moves no depth.
+- When every view sits just under the depth bar and the big parts are confirmed, fix each small part whose shading still disagrees (a vent, a cap, a knob), its shape and tilt as well as its position. A position fingerprint can call such a part negligible while its wrong shape still costs half a point of depth in every view.
+
+### 5c. Thin parts and wire grids
+
 - For a wire grid (a basket, cage, rack, grille or shelf), never divide an edge evenly into N wires: real grids sit at a fixed pitch from a datum, and a wire half a pitch off costs twice its pixels. Run `diag/grid_profile.py` on the reference in the view that sees the grid face-on (the top view for a floor, front or right for a wall) with a band inside the grid and `--range` excluding the rims. Its comb fit gives pitch and start; write the grid as `start + k * pitch` and fit only the phase afterwards. Racks and slats under a floor show through it in the top view at their own pitch: profile them separately.
+- Never let an XOR-only fit choose a wire's thickness: when wires are misplaced, deleting them lowers XOR, and the fit drives the radius to zero. Measure the radius once from a reference row scan, hold it fixed, and fit only positions, pitch and phase. A model with its wires removed is not a better model, whatever the XOR says.
 - On 1 to 2 px wire objects the silhouette bar is out of reach (a 1 px misplacement halves a wire's IoU), so judge progress by XOR pixel counts and the 3D scores, and log the sample as failed when the stop rule ends it.
+
+### 5d. Turned parts
+
 - For turned parts, `diag/protrusion.py` reads how far each radius stands proud of the face from the top view, and `diag/lathe_slope.py` reads the surface slope per radius from shading. Run `lathe_slope.py` on your own render too (`SELF=1`): steep walls and steps are invisible to it, so compare the two runs bin by bin rather than trusting absolute heights.
 
 ## 6. Photos and custom models (beyond the dataset)
