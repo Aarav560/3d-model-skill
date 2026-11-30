@@ -63,6 +63,28 @@ def depth_map(occ, lo, vs, frame, view, res, px):
     return hit
 
 
+def projected_lm(fun, jac, x0, lb, ub, iters, lam=1e-3):
+    """Levenberg-Marquardt with a direct sparse solve, clipped to the bounds.
+    Much faster here than scipy's trf (whose iterative inner solver dominated)."""
+    from scipy.sparse.linalg import spsolve
+    x = np.clip(x0, lb, ub); r = fun(x); c = r @ r
+    for _ in range(iters):
+        J = jac(x); A = (J.T @ J).tocsc(); g = J.T @ r
+        D = sparse.diags(A.diagonal() + 1e-12)
+        while True:
+            step = spsolve((A + lam * D).tocsc(), -g)
+            xn = np.clip(x + step, lb, ub); rn = fun(xn); cn = rn @ rn
+            if cn < c:
+                lam = max(lam / 3, 1e-9); break
+            lam *= 10
+            if lam > 1e8:
+                return x
+        rel = (c - cn) / max(c, 1e-12); x, r, c = xn, rn, cn
+        if rel < 1e-6:
+            break
+    return x
+
+
 def solve_view(obs, mask, px, Lv, h_hull, w_s, rim_w=50.0, iters=60):
     H, W = mask.shape
     rr, cc = np.where(mask)
@@ -89,21 +111,34 @@ def solve_view(obs, mask, px, Lv, h_hull, w_s, rim_w=50.0, iters=60):
         lap = (h[E] + h[Wn] + h[N] + h[S] - 4 * h) * w_s / px
         r3 = rim_w * (h[pin] - hh[pin]) / max(px, 1e-9) * px
         return np.concatenate([r1, lap, r3])
-    J = sparse.lil_matrix((len(use) + n + len(pin), n), dtype=np.int8)
-    for k, i in enumerate(use):
-        for j in (E[i], Wn[i], N[i], S[i]):
-            J[k, j] = 1
-    for i in range(n):
-        for j in (E[i], Wn[i], N[i], S[i], i):
-            J[len(use) + i, j] = 1
-    for k, i in enumerate(pin):
-        J[len(use) + n + k, i] = 1
+    nu = len(use); npn = len(pin)
+    rows_l = np.repeat(np.arange(n), 5) + nu
+    cols_l = np.stack([E, Wn, N, S, np.arange(n)], 1).ravel()
+    vals_l = np.tile(np.array([1, 1, 1, 1, -4.0]), n) * w_s / px
+    rows_p = np.arange(npn) + nu + n; cols_p = pin; vals_p = np.full(npn, rim_w)
+    def jac(h):
+        """exact derivatives (the numeric Jacobian made this tool take ~40 min a sample)"""
+        u_ = use
+        p = (h[E[u_]] - h[Wn[u_]]) / (2 * px); q = (h[N[u_]] - h[S[u_]]) / (2 * px)
+        nn = np.sqrt(p * p + q * q + 1); n3 = nn ** 3
+        nx, ny, nz = -p / nn, -q / nn, 1 / nn
+        d = nx * Lv[0] + ny * Lv[1] + nz * Lv[2]
+        act = ((d > 0) & (d < 1)).astype(float)
+        dnx_p = -1 / nn + p * p / n3; dnx_q = p * q / n3
+        dny_p = p * q / n3; dny_q = -1 / nn + q * q / n3
+        dnz_p = -p / n3; dnz_q = -q / n3
+        dv_p = 0.55 * act * (Lv[0] * dnx_p + Lv[1] * dny_p + Lv[2] * dnz_p) + 0.27 * dnz_p
+        dv_q = 0.55 * act * (Lv[0] * dnx_q + Lv[1] * dny_q + Lv[2] * dnz_q) + 0.27 * dnz_q
+        k = np.arange(nu); g = 1 / (2 * px)
+        rows = np.concatenate([k, k, k, k, rows_l, rows_p])
+        cols = np.concatenate([E[u_], Wn[u_], N[u_], S[u_], cols_l, cols_p])
+        vals = np.concatenate([dv_p * g, -dv_p * g, dv_q * g, -dv_q * g, vals_l, vals_p])
+        return sparse.coo_matrix((vals, (rows, cols)), shape=(nu + n + npn, n)).tocsr()
     ub = hh + 1e-6; lb = hh - 0.6 * np.nanmax(hh) - 10   # never in front of the hull
     x0 = np.minimum(hh, ub - 1e-7)
-    sol = least_squares(resid, x0, bounds=(lb, ub), jac_sparsity=J.tocsr(), method="trf", x_scale="jac",
-                        max_nfev=iters, verbose=0)
-    out = np.full(mask.shape, np.nan); out[rr, cc] = sol.x
-    rms = float(np.sqrt(np.mean(resid(sol.x)[:len(use)] ** 2)))
+    x = projected_lm(resid, jac, x0, lb, ub, iters)
+    out = np.full(mask.shape, np.nan); out[rr, cc] = x
+    rms = float(np.sqrt(np.mean(resid(x)[:len(use)] ** 2)))
     return out, rms
 
 
