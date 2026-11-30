@@ -25,7 +25,7 @@ PY = sys.executable
 MAX_ROUNDS = 8
 BASE_RES = 256
 THIN_RES = 512    # wire, chain and string objects are scored at this resolution
-THIN_SHARE = 0.5  # ...when this share of some view's silhouette lies within 1.5 px of its edge at BASE_RES
+THIN_SHARE = 0.4  # ...when this share of some view's silhouette lies within 1.5 px of its edge at BASE_RES
 MIN_GAIN = 0.005  # stop after two consecutive rounds improving less than this
 
 FAILURE_TAGS = ("proportion", "missing_part", "extra_part", "boolean", "orientation", "position",
