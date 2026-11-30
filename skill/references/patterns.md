@@ -175,9 +175,16 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
   (a misread part), then the measured wire radius (`diag/wire_width.py` over straight wires
   only), then positions. A wire mesh at 1 px per wire (shopping cart) stays near 0.4: one pixel
   either side is a coin toss. Plan the bulky parts to near 1.0 and log the fail honestly.
-- **A racket's open throat is a teardrop, not a circle.** The hole points at the head: a circle
-  of radius R round the grip side and two straight tangents to a tip at distance D toward the
-  head. A circular loop plus a bridge leaves a solid wedge in the hole (racket 0.943 -> 0.974).
+- **A racket's open throat is a teardrop, not a circle.** The hole points at the head. The
+  generator drew it as two curved (Bezier) arms from the shaft out to the head plus a curved
+  bridge; a circle of radius R plus two tangents to a tip at distance D is a close stand-in
+  (racket 0.943 -> 0.974). A circular loop plus a straight bridge leaves a solid wedge in the hole.
+- **Tripods and mounts: clamps, hinges, dovetails.** Red blobs at the same fraction along each
+  leg are leg-lock clamps (telescope: r 22 mm, 40 mm long at 0.6 of the leg, found exactly).
+  A tube on a mount sits on a long flat dovetail bar with ring feet; spreaders run from the
+  centre column to the legs below the tray. Look for these before fitting ring positions.
+- **Parts built from prisms keep their kind at the ends.** An octagonal grip ended in a flat
+  octagonal butt cylinder, not a rounded cap. Try the flat prism end first.
 - **Match faceting, not smoothness.** Dome arcs drawn as 10 straight segments scored better than
   24; generated wire objects are often polylines. Try the coarser version before assuming smooth.
 - **A ring of evenly spread extra or missing dots round a round part's top-view outline is a
