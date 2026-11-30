@@ -73,7 +73,8 @@ hull, embedded as a mesh). It costs no thought and tells you which route to take
 | IoU ~1.0, depth 0.9-0.97 everywhere | smooth convex-ish solid | `hull_from_brief.py --sigma 1.5` (smoothed hull) |
 | IoU ~1.0, depth low in the views that look into it | open container, recesses, stacks | parametric build (section 4) |
 | front/right fine, top low | lathe or vessel | `lathe_from_brief.py`, then smooth the profile |
-| depth 0.15-0.75 in every view, organic outline | plants, animals, shells, rocks, cloth | smoothed hull once, then stop and log the fail honestly |
+| depth 0.15-0.75 in every view, organic outline | rocks, lumpy organic solids | `mvsfs_from_brief.py --id ID --out a.py --keep-outline --iters 2`: solves a height field per view from the brief's shading (the rig's lighting is known) and carves the hull to it, putting back any voxel an outline needs. About 4 minutes. Blind practice rocks: 0.703 to 0.785, 0.698 to 0.864, 0.725 to 0.784 in one round; a third pass did not help. Plants, animals and cloth: smoothed hull once, then log the fail honestly. |
+| two thin curved shells, one lying open over the other | clams, mussels, open shells, open compacts | `valve_pair_from_brief.py --id ID --out a.py --log fit.json` fits a bowl and a hinged lid (elliptical caps) to the outlines; then refit with `--init fit.json --fix-t 0.002` (a free thickness drifts thick and trades off against cap depth). Carving the hull does nothing here: the gap between the shells is the error. Blind practice clam: 0.684 hull, 0.741 free fit, 0.934 with 2 mm shells (outlines and F-score pass). |
 | one view sees background through every cell | open-through shelves, grilles | `extrude_from_brief.py` along that view (passed a 4x3 cell shelf first try) |
 | iso IoU < 0.98 on a thin panel (thin_share near 1) | doors, boards | box from the bbox + small parts measured at 512 px (the hull drops sub-pixel thickness) |
 | top depth low on a round open object | cups, bowls, vases | `vessel_from_brief.py --wall W`: floor at bbox_min.z + W exactly (bowl passed; a cup failed only because the floor was placed 3.6 mm too high) |
@@ -85,8 +86,8 @@ hull, embedded as a mesh). It costs no thought and tells you which route to take
 | box-like object, outline and most depth right, but one straight view's depth off by a centimetre over a whole face | cabinets, wardrobes, dressers (back panel set in behind the sides), recessed door panels | `face_inset_from_brief.py --id ID --out a.py`: a recess a few mm deep is invisible face-on (same shade, under the edge-line threshold), but the iso view sees the rim's inner walls. The tool searches inset depth, rim widths and 1 or 2 panels per iso-visible flat face by rendering candidates against the iso view, keeping an inset only when it clearly helps. Slow (10 to 40 min); then `--start <log> --sub 4` refines rims to the millimetre. Faces the iso view cannot see stay flat unless you pass `--unseen-inset 0.012`, which sets the back (the unseen face opposite the handle side, else the one across the shorter depth) 12 mm behind its 2 cm rim: use it for cabinets, wardrobes, dressers and other case furniture whose back no view sees (`--start` with an empty log, `{"faces":[]}`, applies only the prior in about 30 s). Blind practice cabinets: 0.691 to 0.944, 0.719 to 0.958 (searched); 0.928 to 0.964 and 0.933 to 0.963 pass with the prior alone. The prior is from my generator plus the real scoreboard's 'back panels off by about a centimetre'; check it on real cabinets before trusting it widely. |
 
 On the first 20 real samples the hull alone passed 3 (all box-like), parametric builds passed 2 more
-(a basket and a book), and nothing organic passed. Don't spend 8 rounds on organics: these tools
-cannot measure their depth.
+(a basket and a book), and nothing organic passed. Don't spend 8 rounds on organics: one shading
+carve or one shell fit, check the proxy, and stop when it stops gaining.
 
 ## 3. The loop, step by step
 
@@ -173,6 +174,8 @@ cannot measure their depth.
 | `vessel_from_brief.py` | open vessel: outer lathe from rows (smoothed), inner = normal offset by the wall, floor = bottom + wall; `--cx/--z-top/--no-bbox-scale` for handled pans and pots |
 | `cone_part_from_brief.py` | hull plus a fitted open cone shell for a shade-like part; `--fit` reuses a fit; `--voxel-shade` keeps the hull outline; `--rods` (experimental) refits thin parts as round rods |
 | `edge_regions_from_brief.py` | hull with phantom steps removed using the brief's depth-edge lines (hidden hubs, parts behind panels) |
+| `mvsfs_from_brief.py` | hull carved to per-view height fields solved from the brief's shading; `--keep-outline` keeps every silhouette |
+| `valve_pair_from_brief.py` | two thin elliptical caps, a bowl and a hinged lid, fitted to the outlines; `--init` refines, `--fix-t` holds the thickness |
 | `face_inset_from_brief.py` | hull with recessed flat faces (inset back panels, door panels) fitted to the iso view; `--start` refines a previous run |
 | `basin_from_brief.py` | dish sunk into a block or counter: radial or inset depth profile, searched on shading; `--iso-region`, flat-walled blocks, unseen-floor prior |
 | `lathe2_from_brief.py` | body of revolution with appendages: trimmed circle axis, piecewise-linear profile, measured wall and floor (`--open top`), shells (`--open bottom`), solids (`--open none`), handle/spout tubes from the silhouettes |
