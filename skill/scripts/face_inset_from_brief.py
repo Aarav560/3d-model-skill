@@ -118,6 +118,9 @@ def main():
     ap.add_argument("--sigma", type=float, default=0.6)
     ap.add_argument("--margin", type=float, default=0.03, help="keep an inset only if it lowers the iso cost by this share")
     ap.add_argument("--views", default="iso")
+    ap.add_argument("--unseen-inset", type=float, default=0.0,
+                    help="inset (m) for large flat faces no view sees, e.g. 0.012 for a cabinet back; 0 leaves them flat")
+    ap.add_argument("--unseen-rim", type=float, default=0.02)
     ap.add_argument("--start", default=None, help="a previous run's JSON log: start each face from its best and refine finely")
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]
@@ -133,11 +136,33 @@ def main():
         for e in json.load(open(a.start)).get("faces", []):
             if e.get("kept"):
                 prev[tuple(round(t) for t in e["normal"])] = e["best"]
-    for fc in faces(occ, lo, vs, frame):
+    flist = faces(occ, lo, vs, frame)
+    # the prior goes on one face only: the back. Prefer the unseen face whose opposite face is not flat
+    # (doors with handles stick out), else the unseen face across the shorter horizontal extent.
+    def unseen(fc):
+        return max(float(fc["n"] @ -np.asarray(basis(*VIEWS[w])[0], float)) for w in VIEWS) < 0.15
+    ns = [tuple(int(round(t)) for t in f["n"]) for f in flist]
+    back = None
+    us = [f for f in flist if unseen(f)]
+    if us:
+        opp_missing = [f for f in us if tuple(-int(round(t)) for t in f["n"]) not in ns]
+        if len(opp_missing) == 1:
+            back = opp_missing[0]
+        else:
+            ext = {0: float(occ.shape[0]), 1: float(occ.shape[1])}
+            back = min(us, key=lambda f: ext[int(np.argmax(np.abs(f["n"])))])
+    for fc in flist:
         vis = iso_sees(fc["n"], frame)
         ent = {"normal": fc["n"].tolist(), "iso_facing": round(vis, 3), "fill": round(fc["fill"], 3)}
         if vis < 0.15:
-            ent["skipped"] = "iso does not see this face"; log["faces"].append(ent); continue
+            seen = max(float(fc["n"] @ -np.asarray(basis(*VIEWS[w])[0], float)) for w in VIEWS)
+            if a.unseen_inset > 0 and seen < 0.15 and fc is back:
+                # no view sees this face: apply the prior inset (cabinet backs sit ~1 cm behind the sides)
+                cur = apply_inset(cur, lo, vs, fc, a.unseen_inset, a.unseen_rim, a.unseen_rim, a.unseen_rim, a.unseen_rim, 1)
+                ent["prior_inset"] = [a.unseen_inset, a.unseen_rim]
+            else:
+                ent["skipped"] = "iso does not see this face"
+            log["faces"].append(ent); continue
         p = dict(d=0.0, wl=0.02, wr=0.02, wt=0.02, wb=0.02, k=1)
 
         def cost(q):
