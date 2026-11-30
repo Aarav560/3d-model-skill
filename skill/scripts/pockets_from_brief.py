@@ -68,6 +68,13 @@ def main():
     ap.add_argument("--margin", type=float, default=0.03)
     ap.add_argument("--edge-ok", action="store_true", help="also try patches touching the outline (recessed plinths, set-back shelf edges)")
     ap.add_argument("--sigma", type=float, default=0.0)
+    ap.add_argument("--judge", default="shade", choices=["shade", "edge", "both"],
+                    help="shade: rendered shading against the brief; edge: depth-edge lines against the brief's dark lines "
+                         "(fast, sees where a bay's back meets its sides in the iso view); both: sum, edge scaled to shade")
+    ap.add_argument("--back-prior", type=float, default=0.015,
+                    help="metres from the rear to a shared bay back (panel plus set-in) when the judge can't tell depths apart; 0 turns it off")
+    ap.add_argument("--free-depths", action="store_true",
+                    help="let every bay take its own depth (default: bays clear of the outline share one back panel)")
     ap.add_argument("--rails", action="store_true",
                     help="also search a set-back for the strips between stacked bays (shelf front edges set behind the sides)")
     a = ap.parse_args()
@@ -77,7 +84,37 @@ def main():
     res = masks["front_mask"].shape[0]; px = frame["view_width"] / res
     occ, lo, vs = carve(frame, masks, a.sub)
     judge_views = ("iso",) + tuple(v for v in a.views.split(",") if v != "iso")
-    J = Judge(ref, judge_views)
+    Js = Judge(ref, judge_views)
+    diag = frame["diag"]; jump = 0.02 * diag
+    e_inner = {w: ndimage.binary_erosion(masks[f"{w}_mask"], iterations=2) for w in judge_views}
+    e_raw = {w: ref_edges(load_gray(os.path.join(ref, f"view_{w}.png")), masks[f"{w}_mask"]) & e_inner[w] for w in judge_views}
+    e_rawd = {w: ndimage.binary_dilation(e_raw[w], iterations=1) for w in judge_views}
+
+    def ecost(o):
+        """depth-edge lines the model draws that the brief lacks, plus brief lines the model misses"""
+        P_ = np.argwhere(o) * vs + lo; tot = 0
+        for w in judge_views:
+            zb_ = zbuffer(None, P_, frame, w, res, px)[0]
+            zf_ = np.where(masks[f"{w}_mask"] & np.isfinite(zb_), zb_, np.nan)
+            st_ = np.zeros((res, res), bool)
+            for dr, dc in ((0, 1), (1, 0)):
+                ss = np.abs(zf_[: res - dr, : res - dc] - zf_[dr:, dc:]) > jump
+                st_[: res - dr, : res - dc] |= ss; st_[dr:, dc:] |= ss
+            st_ &= e_inner[w]
+            tot += int((st_ & ~e_rawd[w]).sum()) + int((e_raw[w] & ~ndimage.binary_dilation(st_, iterations=1)).sum())
+        return float(tot)
+    e_scale = [None]
+
+    def J(o, lo_, vs_, sigma):
+        if a.judge == "shade":
+            return Js(o, lo_, vs_, sigma)
+        e = ecost(o)
+        if a.judge == "edge":
+            return e
+        sh = Js(o, lo_, vs_, sigma)
+        if e_scale[0] is None:
+            e_scale[0] = sh / max(e, 1.0)
+        return sh + e_scale[0] * e
     base = J(occ, lo, vs, a.sigma)
     log = {"hull_cost": round(base, 1), "views": {}}
     print(json.dumps(log), flush=True)
@@ -109,11 +146,18 @@ def main():
         fr = [0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 0.95, 0.98]
         tried = {}
         for f in fr:
-            ds = [f] * len(B); tried[tuple(ds)] = J(carved(ds), lo, vs, a.sigma)
+            ds = [f] * len(B); o_ = carved(ds); tried[tuple(ds)] = J(o_, lo, vs, a.sigma)
+            if os.environ.get("POCKETS_DEBUG"):
+                print(json.dumps({"f": f, "vox": int(o_.sum()), "raw_cut": int((cur & ~o_).sum())}), flush=True)
+        if os.environ.get("POCKETS_DEBUG"):
+            print(json.dumps({"grid": {str(k[0]): round(c, 1) for k, c in tried.items()}}), flush=True)
         best = min(tried, key=tried.get)
         best_cost = tried[best]
         ds = list(best)
-        for i in range(len(B)):
+        inner_b = ndimage.binary_erosion(m, iterations=4)
+        shared = [] if a.free_depths else [i for i, b in enumerate(B) if not (b & ~inner_b).any()]
+        free_i = [i for i in range(len(B)) if i not in shared]
+        for i in free_i:
             for f in [0.0] + fr:
                 t = list(ds); t[i] = f
                 if tuple(t) in tried:
@@ -121,7 +165,31 @@ def main():
                 c = J(carved(t), lo, vs, a.sigma); tried[tuple(t)] = c
                 if c < best_cost:
                     best_cost, ds = c, t
-        for i in range(len(B)):                     # fine step around each bay's depth
+        if shared:                                  # one back panel: step the shared depth together
+            for dd in (-0.04, -0.02, -0.01, 0.01, 0.02, 0.04):
+                t = list(ds)
+                for i in shared:
+                    t[i] = min(max(ds[i] + dd, 0.0), 0.995)
+                if tuple(t) in tried:
+                    continue
+                c = J(carved(t), lo, vs, a.sigma); tried[tuple(t)] = c
+                if c < best_cost:
+                    best_cost, ds = c, t
+        if shared and a.back_prior > 0:
+            # past some depth no view sees a bay's back (the iso ray is blocked by the shelf and sides), so the
+            # judge is flat there and the search returns noise. If the prior depth costs about the same, take it.
+            T_ = max(thick[i] for i in shared)
+            fp = min(max(1.0 - a.back_prior / max(T_, 1e-6), 0.0), 0.995)
+            t = list(ds)
+            for i in shared:
+                t[i] = fp
+            cp = tried.get(tuple(t))
+            if cp is None:
+                cp = J(carved(t), lo, vs, a.sigma); tried[tuple(t)] = cp
+            log.setdefault("back_prior", {})[v] = {"depth_frac": round(fp, 3), "cost": round(cp, 1), "search_best": round(best_cost, 1)}
+            if cp <= best_cost * 1.01:
+                ds, best_cost = t, min(cp, best_cost) if cp <= best_cost else cp
+        for i in free_i:                            # fine step around each free bay's depth
             for dd in (-0.04, -0.02, 0.02, 0.04):
                 t = list(ds); t[i] = min(max(ds[i] + dd, 0.0), 0.995)
                 if tuple(t) in tried or ds[i] == 0:
