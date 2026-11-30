@@ -187,3 +187,9 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
   set back behind it. Model the sheet as a sheet, not as a solid filling the gap.
 - **Pixel-row profiles terrace.** A lathe built from one radius per silhouette row matches the masks
   but fails top-view depth; fit a local quadratic per segment (split at real steps) before scoring.
+- **Unseen floors: use the prior exactly.** In open vessels the inner floor sat at the bottom plus one
+  wall thickness (cup reveal within 1 mm; bowl passed with it). Any extra offset fails top depth.
+- **Parts thinner than a pixel row lying flat** (foot discs, mats) vanish edge-on in front and right but
+  show in iso; size them by iso XOR (coffee table feet).
+- **All four views perfect but F-score low** means surfaces no view sees (a hollow underside on a
+  ceiling fixture). Nothing to measure; use the category prior and say so.

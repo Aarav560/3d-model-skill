@@ -74,6 +74,9 @@ hull, embedded as a mesh). It costs no thought and tells you which route to take
 | IoU ~1.0, depth low in the views that look into it | open container, recesses, stacks | parametric build (section 4) |
 | front/right fine, top low | lathe or vessel | `lathe_from_brief.py`, then smooth the profile |
 | depth 0.15-0.75 in every view, organic outline | plants, animals, shells, rocks, cloth | smoothed hull once, then stop and log the fail honestly |
+| one view sees background through every cell | open-through shelves, grilles | `extrude_from_brief.py` along that view (passed a 4x3 cell shelf first try) |
+| iso IoU < 0.98 on a thin panel (thin_share near 1) | doors, boards | box from the bbox + small parts measured at 512 px (the hull drops sub-pixel thickness) |
+| top depth low on a round open object | cups, bowls, vases | `vessel_from_brief.py --wall W`: floor at bbox_min.z + W exactly (bowl passed; a cup failed only because the floor was placed 3.6 mm too high) |
 
 On the first 20 real samples the hull alone passed 3 (all box-like), parametric builds passed 2 more
 (a basket and a book), and nothing organic passed. Don't spend 8 rounds on organics: these tools
@@ -160,6 +163,8 @@ cannot measure their depth.
 | `lathe_from_brief.py` | lathe with one profile vertex per silhouette row (smooth it afterwards: raw rows terrace) |
 | `sfs_top.py` | experimental: height field from top-view shading (known rig shading); outlines and rims are right, basin depth is not reliable |
 | `carve_shading.py` | experimental: shading-consistent carving of the hull; helps chamfer, not depth; erodes silhouettes |
+| `extrude_from_brief.py` | one view's silhouette extruded across the bbox (open-through or prismatic objects) |
+| `vessel_from_brief.py` | open vessel: outer lathe from rows (smoothed), inner = normal offset by the wall, floor = bottom + wall |
 | `scoreboard.py` | best round per sample with worst-view numbers, written to `evals/scoreboard_hv1.csv` |
 
 ## 4. How to write the program
