@@ -182,6 +182,7 @@ def main():
         "Visual-hull baseline carved from the brief's four silhouettes (no ground truth used).",
         "Visual hull with phantom steps removed using the brief's depth-edge lines (edge_regions_from_brief); no ground truth used.")
     open(a.out, "w").write(src)
+    np.savez_compressed(a.out.replace(".py", "_occ.npz"), occ=occ, lo=lo, vs=vs)
     print(json.dumps({"vox_before": int(occ0.sum()), "vox_after": int(occ.sum()), "steps": log}))
 
 

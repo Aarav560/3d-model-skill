@@ -124,6 +124,9 @@ def main():
     ap.add_argument("--max-rim", type=float, default=0.08, help="rims wider than this are not real frames; a search that wants one is overfitting")
     ap.add_argument("--occ", default=None, help="start from another tool's saved voxel grid (*_occ.npz) instead of the hull")
     ap.add_argument("--start", default=None, help="a previous run's JSON log: start each face from its best and refine finely")
+    ap.add_argument("--free-hidden", action="store_true",
+                    help="search rims whose inner wall the iso view cannot see (default: tie each to its visible partner, "
+                         "since nothing in the brief constrains it)")
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]
     frame = json.load(open(os.path.join(ref, "frame.json")))
@@ -149,6 +152,14 @@ def main():
     ns = [tuple(int(round(t)) for t in f["n"]) for f in flist]
     back = None
     us = [f for f in flist if unseen(f)]
+    allax = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
+    missing = [m for m in allax if m not in ns]          # not flat: usually the side with door handles
+    seen_back = None
+    if len(missing) == 1:
+        ob = tuple(-t for t in missing[0])
+        seen_back = next((f for f in flist if tuple(int(round(t)) for t in f["n"]) == ob and not unseen(f)), None)
+    if seen_back is not None:
+        us = []   # the back (opposite the handles) is seen, so it is searched like any face; no prior on a side
     if us:
         opp_missing = [f for f in us if tuple(-int(round(t)) for t in f["n"]) not in ns]
         if len(opp_missing) == 1:
@@ -169,8 +180,25 @@ def main():
                 ent["skipped"] = "iso does not see this face"
             log["faces"].append(ent); continue
         p = dict(d=0.0, wl=0.02, wr=0.02, wt=0.02, wb=0.02, k=1)
+        # a rim's inner wall faces into the recess: left rim +t, right rim -t, top -z, bottom +z.
+        # The iso view sees a wall only if it faces the camera, so the other rims are unconstrained
+        # by the brief; tie each to its visible partner (case furniture frames are symmetric).
+        to_cam = -np.asarray(basis(*VIEWS["iso"])[0], float)
+        wall = {"wl": fc["t"], "wr": -fc["t"], "wt": np.array([0, 0, -1.0]), "wb": np.array([0, 0, 1.0])}
+        hidden = [] if a.free_hidden else [k_ for k_, w in wall.items() if float(w @ to_cam) < 0.05]
+        side = [k_ for k_ in ("wl", "wr") if k_ not in hidden]
+        partner = {"wl": "wr", "wr": "wl", "wt": side[0] if side else "wl", "wb": "wt"}
+        partner = {h: partner[h] for h in hidden if partner[h] not in hidden}
+        ent["tied_rims"] = partner
+
+        def tie(q):
+            q = dict(q)
+            for h, src in partner.items():
+                q[h] = q[src]
+            return q
 
         def cost(q):
+            q = tie(q)
             return judge(apply_inset(cur, lo, vs, fc, q["d"], q["wl"], q["wr"], q["wt"], q["wb"], q["k"]), lo, vs, a.sigma)
         best = dict(p); best_c = cur_cost
         key_n = tuple(int(round(t)) for t in fc["n"])
@@ -186,6 +214,8 @@ def main():
             for key, grid in (("wl", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)), ("wr", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)),
                               ("wt", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)), ("wb", (0.0, 0.008, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)),
                               ("k", (1, 2)), ("d", (best["d"] - 0.002, best["d"] + 0.002, best["d"] + 0.004))):
+                if key in partner:
+                    continue
                 for val in grid:
                     if val == best[key] or (key == "d" and val <= 0):
                         continue
@@ -198,6 +228,8 @@ def main():
             for _ in range(3):
                 improved = False
                 for key, steps in (("wl", rim), ("wr", rim), ("wt", rim), ("wb", rim), ("d", dd)):
+                    if key in partner:
+                        continue
                     for st_ in steps:
                         q = dict(best); q[key] = round(best[key] + st_, 4)
                         if q[key] < (0.0005 if key == "d" else 0.0) or (key != "d" and q[key] > a.max_rim):
@@ -207,6 +239,7 @@ def main():
                             best, best_c, improved = q, c, True
                 if not improved:
                     break
+        best = tie(best)
         ent.update(best=best, cost=round(best_c, 1), before=round(cur_cost, 1))
         if best["d"] > 0 and best_c < cur_cost * (1 - a.margin):
             cur = apply_inset(cur, lo, vs, fc, best["d"], best["wl"], best["wr"], best["wt"], best["wb"], best["k"])
