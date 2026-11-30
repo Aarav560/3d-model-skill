@@ -79,6 +79,7 @@ hull, embedded as a mesh). It costs no thought and tells you which route to take
 | top depth low on a round open object | cups, bowls, vases | `vessel_from_brief.py --wall W`: floor at bbox_min.z + W exactly (bowl passed; a cup failed only because the floor was placed 3.6 mm too high) |
 | round object with a handle or spout, or any cup/mug/bowl/vase | cups, mugs, jugs | `lathe2_from_brief.py --id ID --out a.py` first: axis from the top circle (a handle does not move it), straight tapers fitted as one segment, wall from the rim's flat shading, floor from the floor disc's pixel area, handle as a tube read from the silhouettes. Blind practice: 3 of 5 cups passed in round 1; floor within 0.35 mm wherever it is seen |
 | round object open underneath | ceiling lights, lamp shades, bells | `lathe2_from_brief.py --open bottom --wall 0.004`: depth 0.994+ in all views on practice; only the unseen inside costs F-score |
+| block or slab with a dish sunk into its top | sinks, basins, bathtubs, trays | `basin_from_brief.py --id ID --out a.py --profile radial --iso-region` (replaces `sfs_top.py` for basins): hull with a parametric dish (depth and wall-shape exponents searched on top+iso shading, iso scored only where the inside shows); straight-sided blocks get exact flat walls. If the floor shows in no view it takes the prior floor = bottom + rim width and says so (on practice tub 3 that prior was 0.012 off; do not deepen it to hide the floor). Blind practice: sinks 0.70 to 0.971 and 0.978 (both pass), tub 0.836 to 0.883; try `--profile inset` too for box-shaped dishes and keep the lower cost |
 
 On the first 20 real samples the hull alone passed 3 (all box-like), parametric builds passed 2 more
 (a basket and a book), and nothing organic passed. Don't spend 8 rounds on organics: these tools
@@ -167,6 +168,7 @@ cannot measure their depth.
 | `carve_shading.py` | experimental: shading-consistent carving of the hull; helps chamfer, not depth; erodes silhouettes |
 | `extrude_from_brief.py` | one view's silhouette extruded across the bbox (open-through or prismatic objects) |
 | `vessel_from_brief.py` | open vessel: outer lathe from rows (smoothed), inner = normal offset by the wall, floor = bottom + wall; `--cx/--z-top/--no-bbox-scale` for handled pans and pots |
+| `basin_from_brief.py` | dish sunk into a block or counter: radial or inset depth profile, searched on shading; `--iso-region`, flat-walled blocks, unseen-floor prior |
 | `lathe2_from_brief.py` | body of revolution with appendages: trimmed circle axis, piecewise-linear profile, measured wall and floor (`--open top`), shells (`--open bottom`), solids (`--open none`), handle/spout tubes from the silhouettes |
 | `polygon_loft_from_brief.py` | rounded n-gon loft (jars, posts with flats): apothem from one view, corner extent from the other, corner radius per row |
 | `scoreboard.py` | best round per sample with worst-view numbers, written to `evals/scoreboard_hv1.csv` |
