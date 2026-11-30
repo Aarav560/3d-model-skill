@@ -134,6 +134,8 @@ def main():
     ap.add_argument("--open-r", type=float, default=0.012, help="opening radius in metres (rods thinner than 2x this vanish)")
     ap.add_argument("--wall", type=float, default=0.002)
     ap.add_argument("--solid", action="store_true")
+    ap.add_argument("--rods", action="store_true", help="also refit straight thin parts as round rods")
+    ap.add_argument("--sigma", type=float, default=0.6, help="smoothing of the remaining hull mesh (voxels)")
     ap.add_argument("--fit", default=None, help="reuse a fit: 'ax,ay,az,dx,dy,dz,half_angle_deg,length' from a previous run")
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]
@@ -141,8 +143,15 @@ def main():
     masks = dict(np.load(os.path.join(ref, "masks.npz")))
     res = masks["front_mask"].shape[0]; px = frame["view_width"] / res
     occ, lo, vs = carve(frame, masks, a.sub)
-    rv = max(1, int(round(a.open_r / vs)))
-    opened = ndimage.binary_opening(occ, structure=ball(rv))
+    # find the lump on a coarse grid (the opening is the slow part), then bring it back to full size
+    k_ = max(1, a.sub)
+    sh = tuple(int(np.ceil(t / k_)) for t in occ.shape)
+    pad = [(0, sh[i] * k_ - occ.shape[i]) for i in range(3)]
+    coarse = np.pad(occ, pad).reshape(sh[0], k_, sh[1], k_, sh[2], k_).mean((1, 3, 5)) >= 0.5
+    rv_c = max(1, int(round(a.open_r / (vs * k_))))
+    op_c = ndimage.binary_opening(coarse, structure=ball(rv_c))
+    opened = np.repeat(np.repeat(np.repeat(op_c, k_, 0), k_, 1), k_, 2)[:occ.shape[0], :occ.shape[1], :occ.shape[2]] & occ
+    rv = rv_c * k_
     lab, n = ndimage.label(opened)
     if n == 0:
         print(json.dumps({"error": "nothing survives the opening"})); return 1
@@ -156,7 +165,10 @@ def main():
         print(json.dumps({"error": "no raised blob"})); return 1
     k = max(cand, key=lambda i: (zc[i], vol[i])) + 1
     comp = lab == k
-    blob = occ & ndimage.binary_dilation(comp, structure=ball(rv + 1))
+    comp_c = np.zeros(sh, bool)
+    comp_c[tuple(np.unique(np.argwhere(comp) // k_, axis=0).T)] = True
+    blob_c = ndimage.binary_dilation(comp_c, structure=ball(rv_c + 1))
+    blob = np.repeat(np.repeat(np.repeat(blob_c, k_, 0), k_, 1), k_, 2)[:occ.shape[0], :occ.shape[1], :occ.shape[2]] & occ
     P = np.argwhere(blob) * vs + lo
     # PCA init
     m = P.mean(0); _, _, vt = np.linalg.svd(P - m, full_matrices=False); d0 = vt[0]
@@ -213,7 +225,13 @@ def main():
     cut |= blob
     cut[tuple(bi[need].T)] = False
     occ2 = occ & ~cut
-    v1, f1 = mesh(occ2, lo, vs, 0.6)
+    rinfo = []; rod_meshes = []
+    if a.rods:
+        from rod_parts import replace_rods
+        occ2, rod_meshes, rinfo = replace_rods(occ2, occ2 & ~opened, lo, vs, frame, masks)
+    v1, f1 = mesh(occ2, lo, vs, a.sigma)
+    for rv_, rf_ in rod_meshes:
+        f1 = np.vstack([f1, rf_ + len(v1)]); v1 = np.vstack([v1, rv_])
     # truncate the tip where the cone leaves the hull (shades end in a collar, not a point)
     # trim the tip: smallest start s0 whose truncated cone adds (almost) no pixels outside any silhouette
     s0 = None; best_e = None
@@ -239,7 +257,7 @@ def main():
     print(json.dumps({"blob_vox": int(comp.sum()), "sil_loss": round(float(best.fun), 4),
                       "apex": [round(float(t), 4) for t in A], "axis": [round(float(t), 3) for t in d],
                       "half_angle_deg": round(math.degrees(al), 2), "length": round(float(L), 4),
-                      "tip_cut": round(float(s0 or 0), 4), "shell": not a.solid, "wall": a.wall}))
+                      "tip_cut": round(float(s0 or 0), 4), "rods": rinfo, "shell": not a.solid, "wall": a.wall}))
 
 
 if __name__ == "__main__":
