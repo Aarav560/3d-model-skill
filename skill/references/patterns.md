@@ -170,10 +170,16 @@ CC BY-NC-SA 4.0). Each rule says why it earned its place.
 - **Chains: model pitch and phase explicitly.** Links spaced to fill a span exactly drift
   in phase; place links at a fixed pitch from the top with a phase offset and a parity bit
   for which orientation comes first, and fit those.
-- **Expect thin-wire objects to stay below the bar.** Birdcages, shopping carts, swing
-  chains and racket strings sat at silhouette IoU 0.35 to 0.93 even with the right parts:
-  sub-pixel wires light or miss pixel centres by fractions of a millimetre. Plan four rounds
-  for them, take the bulky parts to near 1.0 first, and log the fail honestly.
+- **Thin-wire objects: expect 0.95 to 0.98 at 512 px, not a pass.** Birdcage, racket and swing
+  set went from 0.72-0.90 to 0.95-0.98 after the 512 px rescoring, by fixing structure first
+  (a misread part), then the measured wire radius (`diag/wire_width.py` over straight wires
+  only), then positions. A wire mesh at 1 px per wire (shopping cart) stays near 0.4: one pixel
+  either side is a coin toss. Plan the bulky parts to near 1.0 and log the fail honestly.
+- **A racket's open throat is a teardrop, not a circle.** The hole points at the head: a circle
+  of radius R round the grip side and two straight tangents to a tip at distance D toward the
+  head. A circular loop plus a bridge leaves a solid wedge in the hole (racket 0.943 -> 0.974).
+- **Match faceting, not smoothness.** Dome arcs drawn as 10 straight segments scored better than
+  24; generated wire objects are often polylines. Try the coarser version before assuming smooth.
 - **A ring of evenly spread extra or missing dots round a round part's top-view outline is a
   half-pixel radius error** (about 1% top IoU). Fix it before shading fits.
 
