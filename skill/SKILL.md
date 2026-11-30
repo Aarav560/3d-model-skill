@@ -77,6 +77,8 @@ hull, embedded as a mesh). It costs no thought and tells you which route to take
 | one view sees background through every cell | open-through shelves, grilles | `extrude_from_brief.py` along that view (passed a 4x3 cell shelf first try) |
 | iso IoU < 0.98 on a thin panel (thin_share near 1) | doors, boards | box from the bbox + small parts measured at 512 px (the hull drops sub-pixel thickness) |
 | top depth low on a round open object | cups, bowls, vases | `vessel_from_brief.py --wall W`: floor at bbox_min.z + W exactly (bowl passed; a cup failed only because the floor was placed 3.6 mm too high) |
+| round object with a handle or spout, or any cup/mug/bowl/vase | cups, mugs, jugs | `lathe2_from_brief.py --id ID --out a.py` first: axis from the top circle (a handle does not move it), straight tapers fitted as one segment, wall from the rim's flat shading, floor from the floor disc's pixel area, handle as a tube read from the silhouettes. Blind practice: 3 of 5 cups passed in round 1; floor within 0.35 mm wherever it is seen |
+| round object open underneath | ceiling lights, lamp shades, bells | `lathe2_from_brief.py --open bottom --wall 0.004`: depth 0.994+ in all views on practice; only the unseen inside costs F-score |
 
 On the first 20 real samples the hull alone passed 3 (all box-like), parametric builds passed 2 more
 (a basket and a book), and nothing organic passed. Don't spend 8 rounds on organics: these tools
@@ -165,6 +167,7 @@ cannot measure their depth.
 | `carve_shading.py` | experimental: shading-consistent carving of the hull; helps chamfer, not depth; erodes silhouettes |
 | `extrude_from_brief.py` | one view's silhouette extruded across the bbox (open-through or prismatic objects) |
 | `vessel_from_brief.py` | open vessel: outer lathe from rows (smoothed), inner = normal offset by the wall, floor = bottom + wall |
+| `lathe2_from_brief.py` | body of revolution with appendages: trimmed circle axis, piecewise-linear profile, measured wall and floor (`--open top`), shells (`--open bottom`), solids (`--open none`), handle/spout tubes from the silhouettes |
 | `polygon_loft_from_brief.py` | rounded n-gon loft (jars, posts with flats): apothem from one view, corner extent from the other, corner radius per row |
 | `scoreboard.py` | best round per sample with worst-view numbers, written to `evals/scoreboard_hv1.csv` |
 
