@@ -1,0 +1,183 @@
+"""Recessed flat faces on box-like objects (inset back panels, recessed door panels).
+
+A flat face that sits a few millimetres behind a rim cannot be seen face-on: the brief's straight
+views show the same flat shade, and the rig only darkens depth edges over 2% of the diagonal.
+The iso view does see it: the rim's inner walls show as thin strips. This tool starts from the
+visual hull, finds the large flat vertical faces the iso view can see, and for each one searches
+an inset depth and rim widths (optionally two side-by-side panels) by rendering candidates and
+comparing the iso view with the brief (shading plus outline). Changes are kept only when they
+beat the plain hull by a clear margin, so a face with no recess stays flat.
+
+No ground truth is read; candidates are rendered through the same rig as any attempt.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import shutil
+import sys
+import tempfile
+import zlib
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(__file__))
+from common import capture, sample_dirs  # noqa: E402
+from hull_from_brief import PROGRAM, VIEWS, basis, carve, mesh  # noqa: E402
+
+
+def load_gray(p):
+    from PIL import Image
+    return np.asarray(Image.open(p).convert("L"), np.float32) / 255.0
+
+
+def write_program(occ, lo, vs, sigma, path, note):
+    V, F = mesh(occ, lo, vs, sigma)
+    data = base64.b64encode(zlib.compress(V.astype(np.float32).tobytes() + F.astype(np.int32).tobytes(), 9)).decode()
+    src = PROGRAM.format(nv=len(V), nf=len(F), data=data).replace(
+        "Visual-hull baseline carved from the brief's four silhouettes (no ground truth used).", note)
+    open(path, "w").write(src)
+
+
+class Judge:
+    def __init__(self, ref, views):
+        self.ref = ref; self.views = views
+        self.masks = dict(np.load(os.path.join(ref, "masks.npz")))
+        self.gray = {v: load_gray(os.path.join(ref, f"view_{v}.png")) for v in views}
+
+    def __call__(self, occ, lo, vs, sigma):
+        tmp = tempfile.mkdtemp()
+        try:
+            prog = os.path.join(tmp, "c.py")
+            write_program(occ, lo, vs, sigma, prog, "candidate")
+            st = capture(prog, os.path.join(tmp, "cap"), frame=os.path.join(self.ref, "frame.json"), occupancy=False)
+            if not st.get("ok"):
+                return 1e9
+            A = np.load(os.path.join(tmp, "cap", "views.npz"))
+            tot = 0.0
+            for v in self.views:
+                r = self.masks[f"{v}_mask"]; a = A[f"{v}_mask"]
+                g = load_gray(os.path.join(tmp, "cap", f"view_{v}.png"))
+                tot += float(np.abs(self.gray[v] - g)[r & a].sum()) + float((r ^ a).sum())
+            return tot
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def faces(occ, lo, vs, frame, min_fill=0.5):
+    """Large flat vertical faces of the hull: (normal, plane coordinate, tangent, t-range, z-range)."""
+    P = np.argwhere(occ) * vs + lo
+    out = []
+    for n in (np.array([1., 0, 0]), np.array([-1., 0, 0]), np.array([0, 1., 0]), np.array([0, -1., 0])):
+        t = np.array([-n[1], n[0], 0.0])
+        s = P @ n; c = s.max()
+        lay = P[s >= c - 1.5 * vs]
+        if len(lay) < 50:
+            continue
+        tt = lay @ t; zz = lay[:, 2]
+        t0, t1, z0, z1 = tt.min(), tt.max(), zz.min(), zz.max()
+        area = (t1 - t0) * (z1 - z0)
+        fill = len(lay) * vs * vs / max(area, 1e-9)
+        if fill >= min_fill and (t1 - t0) > 20 * vs and (z1 - z0) > 20 * vs:
+            out.append(dict(n=n, t=t, c=float(c), t0=float(t0), t1=float(t1), z0=float(z0), z1=float(z1), fill=float(fill)))
+    return out
+
+
+def iso_sees(n, frame):
+    fwd = basis(*VIEWS["iso"])[0]      # direction from the camera into the scene
+    to_cam = -np.asarray(fwd, float)
+    return float(n @ to_cam)
+
+
+def apply_inset(occ, lo, vs, fc, d, wl, wr, wt, wb, k=1):
+    if d <= 0:
+        return occ
+    G = np.argwhere(occ); P = G * vs + lo
+    s = P @ fc["n"]; tt = P @ fc["t"]; zz = P[:, 2]
+    sel = s > fc["c"] - d
+    za, zb_ = fc["z0"] + wb, fc["z1"] - wt
+    inner = np.zeros(len(G), bool)
+    if k == 1:
+        inner = (tt > fc["t0"] + wl) & (tt < fc["t1"] - wr)
+    else:   # k side-by-side panels, each framed by wl / wr; the mid stile is wl + wr wide
+        span = (fc["t1"] - fc["t0"]) / k
+        for i in range(k):
+            a = fc["t0"] + i * span
+            inner |= (tt > a + wl) & (tt < a + span - wr)
+    inner &= (zz > za) & (zz < zb_)
+    out = occ.copy(); out[tuple(G[sel & inner].T)] = False
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--sub", type=int, default=3)
+    ap.add_argument("--sigma", type=float, default=0.6)
+    ap.add_argument("--margin", type=float, default=0.03, help="keep an inset only if it lowers the iso cost by this share")
+    ap.add_argument("--views", default="iso")
+    a = ap.parse_args()
+    ref = sample_dirs(a.id)["ref"]
+    frame = json.load(open(os.path.join(ref, "frame.json")))
+    masks = dict(np.load(os.path.join(ref, "masks.npz")))
+    occ, lo, vs = carve(frame, masks, a.sub)
+    judge = Judge(ref, a.views.split(","))
+    base = judge(occ, lo, vs, a.sigma)
+    log = {"base_cost": round(base, 1), "faces": []}
+    cur = occ; cur_cost = base
+    for fc in faces(occ, lo, vs, frame):
+        vis = iso_sees(fc["n"], frame)
+        ent = {"normal": fc["n"].tolist(), "iso_facing": round(vis, 3), "fill": round(fc["fill"], 3)}
+        if vis < 0.15:
+            ent["skipped"] = "iso does not see this face"; log["faces"].append(ent); continue
+        p = dict(d=0.0, wl=0.02, wr=0.02, wt=0.02, wb=0.02, k=1)
+
+        def cost(q):
+            return judge(apply_inset(cur, lo, vs, fc, q["d"], q["wl"], q["wr"], q["wt"], q["wb"], q["k"]), lo, vs, a.sigma)
+        best = dict(p); best_c = cur_cost
+        for d in (0.004, 0.008, 0.012, 0.016, 0.02, 0.025):
+            q = dict(p, d=d); c = cost(q)
+            if c < best_c:
+                best, best_c = q, c
+        if best["d"] > 0:
+            for key, grid in (("wl", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)), ("wr", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)),
+                              ("wt", (0.008, 0.012, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)), ("wb", (0.0, 0.008, 0.016, 0.02, 0.03, 0.05, 0.07, 0.1)),
+                              ("k", (1, 2)), ("d", (best["d"] - 0.002, best["d"] + 0.002, best["d"] + 0.004))):
+                for val in grid:
+                    if val == best[key] or (key == "d" and val <= 0):
+                        continue
+                    q = dict(best); q[key] = val; c = cost(q)
+                    if c < best_c:
+                        best, best_c = q, c
+        if best["d"] > 0:   # local refinement of the rims and depth
+            for _ in range(3):
+                improved = False
+                for key, steps in (("wl", (-0.01, -0.005, 0.005, 0.01, 0.02)), ("wr", (-0.01, -0.005, 0.005, 0.01, 0.02)),
+                                   ("wt", (-0.01, -0.005, 0.005, 0.01, 0.02)), ("wb", (-0.01, -0.005, 0.005, 0.01, 0.02)),
+                                   ("d", (-0.003, -0.0015, 0.0015, 0.003))):
+                    for st_ in steps:
+                        q = dict(best); q[key] = round(best[key] + st_, 4)
+                        if q[key] < (0.0005 if key == "d" else 0.0):
+                            continue
+                        c = cost(q)
+                        if c < best_c:
+                            best, best_c, improved = q, c, True
+                if not improved:
+                    break
+        ent.update(best=best, cost=round(best_c, 1), before=round(cur_cost, 1))
+        if best["d"] > 0 and best_c < cur_cost * (1 - a.margin):
+            cur = apply_inset(cur, lo, vs, fc, best["d"], best["wl"], best["wr"], best["wt"], best["wb"], best["k"])
+            cur_cost = best_c; ent["kept"] = True
+        else:
+            ent["kept"] = False
+        log["faces"].append(ent)
+    write_program(cur, lo, vs, a.sigma, a.out,
+                  "Visual hull with recessed flat faces fitted to the iso view (face_inset_from_brief); no ground truth used.")
+    log["final_cost"] = round(cur_cost, 1)
+    print(json.dumps(log, default=float))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
