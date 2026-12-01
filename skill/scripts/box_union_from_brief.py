@@ -186,6 +186,7 @@ def main():
     ap.add_argument("--sweeps", type=int, default=4)
     ap.add_argument("--time", type=float, default=1500, help="seconds of search")
     ap.add_argument("--views", default="front,right,top,iso")
+    ap.add_argument("--init", default="", help="start from the box_list of an earlier log instead of a fresh decomposition")
     a = ap.parse_args()
     t0 = time.time()
     ref = sample_dirs(a.id)["ref"]
@@ -195,8 +196,11 @@ def main():
         z = np.load(a.occ); occ, lo, vs = z["occ"], z["lo"], float(z["vs"])
     else:
         occ, lo, vs = carve(frame, masks, a.sub)
-    ib = decompose(occ, a.fill, a.leftover, a.max_boxes)
-    boxes = [[lo[ax] + (b[2 * ax + s] - 0.5) * vs for ax in range(3) for s in (0, 1)] for b in ib]
+    if a.init:
+        boxes = [list(b) for b in json.load(open(a.init))["box_list"]]
+    else:
+        ib = decompose(occ, a.fill, a.leftover, a.max_boxes)
+        boxes = [[lo[ax] + (b[2 * ax + s] - 0.5) * vs for ax in range(3) for s in (0, 1)] for b in ib]
     J = Judge(frame, masks, ref, a.views.split(","))
     c0, per0 = J.cost(boxes, True)
     cur = c0; log = {"boxes_init": len(boxes), "cost_init": c0, "per_init": per0, "moves": 0}
@@ -212,6 +216,20 @@ def main():
                 boxes = trial; cur = c; improved = True; log["moves"] += 1
             else:
                 i += 1
+        # try dropping pairs: two boxes that shadow each other in every view (stacked behind a third) each
+        # look necessary alone, but together they can be a phantom ledge that only the depth edges reject
+        dropped = True
+        while dropped and len(boxes) > 2:
+            dropped = False
+            for i in range(len(boxes)):
+                for j in range(i + 1, len(boxes)):
+                    trial = [b for k, b in enumerate(boxes) if k not in (i, j)]
+                    c = J.cost(trial)
+                    if c < cur:
+                        boxes = trial; cur = c; improved = True; log["moves"] += 1; dropped = True
+                        break
+                if dropped:
+                    break
         for st in steps:
             for bi in range(len(boxes)):
                 for k in range(6):
