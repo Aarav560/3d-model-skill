@@ -44,6 +44,7 @@ CY = {cy!r}
 WALL = {wall!r}
 FLOOR_Z = {floor!r}
 OPEN = {open!r}
+INNER_CONE = {cone!r}   # (r at the rim's inner edge, rim height, r at the floor) or None: straight inner wall
 OUTER = {outer!r}   # (r, z) bottom -> top
 def offset_in(prof, w):
     out = []
@@ -58,7 +59,12 @@ for (r0, z0), (r1, z1) in zip(OUTER[:-1], OUTER[1:]):
     n = max(1, int(math.hypot(r1 - r0, z1 - z0) / 0.001))
     DENSE += [(r0 + (r1 - r0) * i / n, z0 + (z1 - z0) * i / n) for i in range(n)]
 OUTER = DENSE + [OUTER[-1]]
-if OPEN == "top":
+if OPEN == "top" and INNER_CONE:
+    r_in, z_in, r_fl = INNER_CONE
+    inner = [(r_fl, FLOOR_Z + 1e-6), (r_in, z_in)]
+    rf = r_fl
+    SECTION = [(0.0, OUTER[0][1])] + OUTER + inner[::-1] + [(rf, FLOOR_Z), (0.0, FLOOR_Z)]
+elif OPEN == "top":
     allin = offset_in(OUTER, WALL)
     inner = [(r, z) for r, z in allin if z > FLOOR_Z and r > 0]
     below = [(r, z) for r, z in allin if z <= FLOOR_Z]
@@ -442,7 +448,7 @@ def handle_from_views(masks, bsil, frame, cx, cy, outer, px, res, margin, seg=24
                                                                    "hw_med": round(float(np.median(hw)), 5)}
 
 
-def write(path, frame, cx, cy, outer, wall, floor, open_, extra, seg):
+def write(path, frame, cx, cy, outer, wall, floor, open_, extra, seg, cone=None):
     v, f = extra if extra is not None else (np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int32))
     data = base64.b64encode(zlib.compress(v.astype(np.float32).tobytes() + f.astype(np.int32).tobytes(), 9)).decode()
     kind = {"top": "open at the top: inner = outer offset by WALL, flat floor at FLOOR_Z",
@@ -450,6 +456,7 @@ def write(path, frame, cx, cy, outer, wall, floor, open_, extra, seg):
             "none": "solid"}[open_]
     open(path, "w").write(PROGRAM.format(kind=kind, seg=seg, cx=round(float(cx), 6), cy=round(float(cy), 6), wall=round(float(wall), 6),
                                          floor=round(float(floor), 6), open=open_,
+                                         cone=None if cone is None else tuple(round(float(t), 6) for t in cone),
                                          outer=[(round(float(r), 6), round(float(z), 6)) for r, z in outer],
                                          nv=len(v), nf=len(f), data=data))
 
@@ -475,6 +482,7 @@ def main():
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--open", default="top", choices=["top", "none", "bottom"])
     ap.add_argument("--wall", type=float, default=None)
+    ap.add_argument("--inner", choices=("auto", "cone", "offset"), default="auto", help="inner wall: offset of the outer wall, or one straight cone between the rim's inner edge and the floor disc (auto: cone when that ring is 2 px or wider)")
     ap.add_argument("--floor-prior", type=float, default=0.1, help="floor height above the outer bottom, as a share of the height, used when the top view cannot place the floor (0 keeps the bottom + half-wall guess)")
     ap.add_argument("--floor-z", type=float, default=None)
     ap.add_argument("--no-search", action="store_true")
@@ -498,6 +506,7 @@ def main():
     z0, z1 = frame["bbox_min"][2], frame["bbox_max"][2]
     wall = a.wall
     floor = a.floor_z
+    r_in_m = r_floor_m = None
     if a.open == "top":
         topimg = load_gray(os.path.join(ref, "view_top.png"))
         rb, g, okm, rad = radial_shading(topimg, masks["top_mask"], frame, cx, cy, R, px, res)
@@ -527,6 +536,7 @@ def main():
         n_in = (okm & (rad < r_in + 1.5 * px) & ~(fpix & (rad > r_in - 1.5 * px))).sum()
         r_in = math.sqrt(n_in / frac / math.pi) * px
         info.update(rim_r=round(rim_r, 5), r_inner_edge=round(float(r_in), 5), r_floor=round(float(r_floor), 5))
+        r_in_m, r_floor_m = float(r_in), float(r_floor)
         if wall is None:
             wall = max(rim_r - r_in, px)
         if floor is None:
@@ -598,8 +608,34 @@ def main():
         keep = ndimage.binary_dilation(keep, iterations=int(math.ceil(a.margin * 2)) + 1) & occ
         extra = mesh(keep, lo, vs)
     info["appendage_voxels"] = int(keep.sum())
-    write(a.out, frame, cx, cy, outer, wall, floor, a.open, extra, a.segments)
-    if a.open == "top" and a.floor_z is None and not a.no_search:
+    cone = None
+    if a.open == "top" and a.inner != "offset" and r_floor_m is not None and (a.inner == "cone" or r_in_m - r_floor_m >= 2 * px):
+        # the inner wall shows from above as a ring between the rim's inner edge and the floor disc; model it as
+        # one straight cone between the two measured radii, so the floor height sets its slope and with it the
+        # ring's shading in the top view (an offset of the outer wall leaves the top view blind to the floor)
+        cone = (r_in_m, z1, r_floor_m)
+        info["inner"] = "cone"
+    write(a.out, frame, cx, cy, outer, wall, floor, a.open, extra, a.segments, cone)
+    if a.open == "top" and a.floor_z is None and not a.no_search and cone is not None:
+        src = open(a.out).read()
+        def ctop(fz):
+            s2 = re.sub(r"(?m)^FLOOR_Z = .*$", "FLOOR_Z = %r" % float(fz), src)
+            f = tempfile.mktemp(suffix=".py"); open(f, "w").write(s2)
+            c = shade_cost(a.id, f); os.remove(f); return c
+        lo_z, hi_z = z0 + 0.3 * wall, z1 - 2 * wall
+        grid = {float(z): ctop(z) for z in np.linspace(lo_z, hi_z, 12)}
+        best = min(grid, key=grid.get); bc = grid[best]; step = (hi_z - lo_z) / 11
+        for _ in range(8):
+            step /= 2
+            for cnd in (best - step, best + step):
+                if lo_z <= cnd <= hi_z:
+                    cc = ctop(cnd)
+                    if cc < bc:
+                        best, bc = cnd, cc
+        floor = best
+        info["floor_search"] = round(best, 5); info["floor_grid"] = {round(z, 4): round(c, 1) for z, c in grid.items()}
+        write(a.out, frame, cx, cy, outer, wall, floor, a.open, extra, a.segments, cone)
+    elif a.open == "top" and a.floor_z is None and not a.no_search:
         src = open(a.out).read()
         def cost(fz):
             s = re.sub(r"(?m)^FLOOR_Z = .*$", "FLOOR_Z = %r" % float(fz), src)
@@ -622,7 +658,18 @@ def main():
         if info["iso_sees_floor"]:
             # the iso view sees the floor/wall junction: search there (top only moves it by the taper)
             step = 4 * px
-            best = min(probe, key=probe.get); bc = probe[best]
+            # a floor below what the iso view can see gives the same cost at every height (a plateau):
+            # that bounds the floor from above but does not place it, so keep the guess unless some
+            # probe is clearly lower than it (the floor showing over the near rim, as in the brief)
+            lowest = min(probe, key=probe.get)
+            if g0 not in probe:
+                probe[g0] = ciso(g0)
+            if probe[lowest] < probe[g0] - 0.5:
+                # move to the low-cost height nearest the guess (on a plateau, its top edge)
+                near = [z for z in probe if probe[z] < probe[lowest] + 0.5]
+                best = min(near, key=lambda z: abs(z - g0)); bc = probe[best]
+            else:
+                best, bc = g0, probe[g0]
             for _ in range(7):
                 for cnd in (best - step, best + step):
                     if lo_z <= cnd <= hi_z:
