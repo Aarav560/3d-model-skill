@@ -261,8 +261,10 @@ def base_part(occ, lo, vs, frame, top=False):
     h = nz[-1] - nz[0] + 1
     order = nz[::-1] if top else nz
     k0 = order[0]; amax = max(area[k] for k in order[:max(3, len(nz) // 8)])
+    win = list(order[:max(3, len(nz) // 8)])
+    start = next(i for i, k in enumerate(win) if area[k] >= 0.6 * amax)   # skip small pads or feet below a plate
     run = []
-    for k in order:
+    for k in order[start:]:
         if area[k] < 0.6 * amax:
             break
         run.append(k)
@@ -346,6 +348,48 @@ def prim_mesh(kind, p, wall):
     raise ValueError(kind)
 
 
+def tidy_legs(prims, vs):
+    """Seat-on-legs objects: make each floor rod one straight leg from the floor to the plate above it."""
+    rods = [p for k, p in prims if k == "rod"]
+    plates = [(k, p) for k, p in prims if k in ("disc", "box")]
+    if not rods or not plates:
+        return prims, "no legs"
+    zfloor = min(min(r[2], r[5]) for r in rods)
+    legs, rest = [], []
+    for r in rods:
+        a, b = np.array(r[0:3]), np.array(r[3:6])
+        if b[2] < a[2]:
+            a, b = b, a
+        (legs if a[2] < zfloor + 3 * vs and b[2] - a[2] > 10 * vs else rest).append([a, b, r[6]])
+    if len(legs) < 3:
+        return prims, "fewer than 3 legs"
+    rmed = float(np.median([l[2] for l in legs]))
+    out_legs = []
+    for a, b, r in legs:
+        d = (b - a) / np.linalg.norm(b - a)
+        # plate underside above this leg
+        tops = [p[2] if k == "disc" else p[4] for k, p in plates]
+        ztop = min([z for z in tops if z > b[2] - 6 * vs] or [b[2]])
+        b2 = a + d * (ztop - a[2]) / max(d[2], 1e-6)
+        out_legs.append([a, b2])
+    keep = []
+    for a, b, r in rest:
+        if r < 1.5 * vs:
+            continue                       # sliver fitted to outline noise
+        # a fragment along a leg (both ends within 2 radii of its axis) is part of that leg
+        along = False
+        for la, lb in out_legs:
+            d = (lb - la) / np.linalg.norm(lb - la)
+            dist = lambda q: np.linalg.norm((q - la) - ((q - la) @ d) * d)
+            if dist(a) < 2 * rmed + vs and dist(b) < 2 * rmed + vs:
+                along = True; break
+        if not along:
+            keep.append(["rod", list(a) + list(b) + [r]])
+    out = [[k, p] for k, p in prims if k != "rod"]
+    out += [["rod", list(map(float, a)) + list(map(float, b)) + [rmed]] for a, b in out_legs] + keep
+    return out, {"legs": len(out_legs), "radius": round(rmed, 5), "kept_rods": len(keep)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
@@ -361,6 +405,9 @@ def main():
     ap.add_argument("--time", type=float, default=1500)
     ap.add_argument("--init", default="", help="start from a previous --log's prims")
     ap.add_argument("--log", default="")
+    ap.add_argument("--legs", action="store_true",
+                    help="tidy legs before the search: rods standing on the floor run up to the plate above them, "
+                         "short rods lying along a leg are merged into it, thin slivers are dropped, legs share one radius")
     ap.add_argument("--add", type=int, default=1, help="add rods for uncovered hull parts that fill missed outline pixels")
     a = ap.parse_args()
     t0 = time.time()
@@ -402,8 +449,11 @@ def main():
             sizes = ndimage.sum(occ, lab, range(1, nl + 1))
             occ = np.isin(lab, [i + 1 for i, s_ in enumerate(sizes) if s_ >= a.min_part])
         prims += skeleton_rods(occ, lo, vs, tol=a.rdp)
+    legs_note = None
+    if a.legs:
+        prims, legs_note = tidy_legs(prims, vs)
     c0, per0 = J.cost(prims, True); cur = c0
-    log = {"init": [p[0] for p in prims], "cost_init": c0, "per_init": per0, "moves": 0}
+    log = {"init": [p[0] for p in prims], "cost_init": c0, "per_init": per0, "moves": 0, "legs": legs_note}
     print(json.dumps({"init_prims": len(prims), "cost": c0, "secs": round(time.time() - t0)}), flush=True)
     mults = [float(s) for s in a.steps.split(",")]
     for sweep in range(a.sweeps):
