@@ -72,6 +72,27 @@ def radial_coord(B):
     return np.clip(np.hypot(Y - r0, X - c0) / Rp, 0, 1.5)
 
 
+def superellipse_coord(B):
+    """Like radial_coord, but s comes from a fitted superellipse |u/a|^n + |v/b|^n = 1 (rounded-rectangle
+    basins), so a ragged outline read from shading does not streak the wall."""
+    rr, cc = np.nonzero(B); P = np.c_[cc, rr].astype(float); c = P.mean(0)
+    w, V = np.linalg.eigh(np.cov((P - c).T))
+    Y, X = np.mgrid[0:B.shape[0], 0:B.shape[1]]
+    Q = np.stack([X - c[0], Y - c[1]], -1) @ V
+    best = None
+    for n in np.arange(2.0, 10.01, 0.5):
+        for fa in np.linspace(0.9, 1.1, 9):
+            for fb in np.linspace(0.9, 1.1, 9):
+                # start from the extent along each axis
+                ea = np.abs((P - c) @ V[:, 0]).max() + 0.5; eb = np.abs((P - c) @ V[:, 1]).max() + 0.5
+                a_, b_ = ea * fa, eb * fb
+                s = ((np.abs(Q[..., 0]) / a_) ** n + (np.abs(Q[..., 1]) / b_) ** n) ** (1 / n)
+                iou = ((s <= 1) & B).sum() / ((s <= 1) | B).sum()
+                if best is None or iou > best[0]:
+                    best = (iou, s)
+    return np.clip(best[1], 0, 1.5), round(float(best[0]), 4)
+
+
 def rim_height(frame, masks):
     res = masks["front_mask"].shape[0]; px = frame["view_width"] / res
     best = None
@@ -286,10 +307,11 @@ def main():
     ap.add_argument("--prism-grow", type=float, default=0.0, help="grow the block outline outward by this many pixels")
     ap.add_argument("--iso-region", action="store_true", help="score iso only where the inside shows (drops outer-wall noise)")
     ap.add_argument("--no-search", action="store_true")
+    ap.add_argument("--free-depth", action="store_true", help="search the depth by shading even when the iso view shows no floor (curved bowls: the wall slopes carry the depth)")
     ap.add_argument("--depth", type=float, default=None); ap.add_argument("--wallw", type=float, default=None)
     ap.add_argument("--gamma", type=float, default=1.0)
     ap.add_argument("--sub", type=int, default=2)
-    ap.add_argument("--profile", default="radial", choices=["radial", "inset"], help="radial: h = RIM - DEPTH*(1-s^U)^V; inset: by distance from the outline")
+    ap.add_argument("--profile", default="radial", choices=["radial", "inset", "superellipse"], help="radial: h = RIM - DEPTH*(1-s^U)^V; inset: by distance from the outline")
     ap.add_argument("--refine", action="store_true", help="per-pixel top-view shape from shading after the fit")
     ap.add_argument("--edge", type=float, default=0.17); ap.add_argument("--w-smooth", type=float, default=0.05)
     a = ap.parse_args()
@@ -306,6 +328,10 @@ def main():
     occ, lo, vs = carve(frame, masks, a.sub)
     z0 = frame["bbox_min"][2]
     S = radial_coord(B) if a.profile == "radial" else None
+    se_iou = None
+    if a.profile == "superellipse":
+        S, se_iou = superellipse_coord(B)
+        B = S <= 1.0; dist_px = ndimage.distance_transform_edt(B)
     prism = None if a.no_prism else prism_outline(frame, masks)
     if prism is not None and a.prism_grow:
         prism = (grow_polygon(prism[0], a.prism_grow * frame["view_width"] / masks["top_mask"].shape[0]), prism[1])
@@ -334,12 +360,12 @@ def main():
             dm = ndimage.distance_transform_edt(masks["top_mask"])
             edge = B & ~ndimage.binary_erosion(B)
             t = float(np.median(dm[edge])) * px
-            P["depth"] = max(rim - (z0 + t), 0.05 * (rim - z0)); fixed_depth = True
+            P["depth"] = max(rim - (z0 + t), 0.05 * (rim - z0)); fixed_depth = not a.free_depth
             floor_info.update(floor="unseen: prior floor = bottom + rim width", rim_width=round(t, 5))
     def cost(p):
         f = tempfile.mktemp(suffix=".py"); make(p, f)
         c = shade_cost(a.id, f, region=region); os.remove(f); return c
-    info = {**floor_info, "prism_sides": 0 if prism is None else len(prism[0]), "block_top": None if prism is None else round(float(prism[1]), 5), "rim_z": round(rim, 5), "basin_px": int(B.sum()), "max_inset": round(float(dist_px.max() * px), 5)}
+    info = {**floor_info, "prism_sides": 0 if prism is None else len(prism[0]), "block_top": None if prism is None else round(float(prism[1]), 5), "rim_z": round(rim, 5), "basin_px": int(B.sum()), "superellipse_iou": se_iou, "max_inset": round(float(dist_px.max() * px), 5)}
     if not a.no_search:
         best = cost(P)
         steps = {"depth": 0.25 * P["depth"], "wallw": 0.3 * P["wallw"], "gamma": 0.3 if S is None else 0.15}

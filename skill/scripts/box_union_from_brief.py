@@ -174,6 +174,35 @@ def union_mesh(boxes):
     return V, F
 
 
+def apron_prior(boxes, t, frame):
+    """Replace each block that hangs under a wider top (footprint inside the top's, touching its underside,
+    clear of the floor) by four boards of thickness t on its outline. The outline is made symmetric about
+    the centre of the boxes that stand on the floor (the legs): each side takes the seen side's setback."""
+    zmin = min(b[4] for b in boxes); zmax = max(b[5] for b in boxes); H = zmax - zmin
+    legs = [b for b in boxes if b[4] < zmin + 0.02 * H and b[5] - b[4] > 0.3 * H]
+    if len(legs) < 3:
+        return boxes, "no legs"
+    cx = np.mean([0.5 * (b[0] + b[1]) for b in legs]); cy = np.mean([0.5 * (b[2] + b[3]) for b in legs])
+    out, notes = [], []
+    for b in boxes:
+        tops = [T for T in boxes if T is not b and T[0] <= b[0] + 1e-4 and T[1] >= b[1] - 1e-4
+                and T[2] <= b[2] + 1e-4 and T[3] >= b[3] - 1e-4 and T[4] <= b[5] + 1e-4 and b[5] <= T[5] + 1e-4 and b[4] < T[4]
+                and (T[1] - T[0]) * (T[3] - T[2]) > (b[1] - b[0]) * (b[3] - b[2])]
+        if not tops or b[4] < zmin + 0.3 * H or b in legs:
+            out.append(b); continue
+        T = tops[0]
+        # each axis: half-width = the smaller of the two sides (the side a hull cannot see overreaches)
+        hx = min(cx - b[0], b[1] - cx); hy = min(cy - b[2], b[3] - cy)
+        x0, x1, y0, y1 = cx - hx, cx + hx, cy - hy, cy + hy
+        z0, z1 = b[4], T[4]
+        if x1 - x0 < 3 * t or y1 - y0 < 3 * t or z1 - z0 <= 0:
+            out.append(b); continue
+        out += [[x0, x1, y0, y0 + t, z0, z1], [x0, x1, y1 - t, y1, z0, z1],
+                [x0, x0 + t, y0 + t, y1 - t, z0, z1], [x1 - t, x1, y0 + t, y1 - t, z0, z1]]
+        notes.append([round(v, 4) for v in (x0, x1, y0, y1, z0, z1)])
+    return out, notes
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
@@ -186,6 +215,10 @@ def main():
     ap.add_argument("--sweeps", type=int, default=4)
     ap.add_argument("--time", type=float, default=1500, help="seconds of search")
     ap.add_argument("--views", default="front,right,top,iso")
+    ap.add_argument("--apron-prior", type=float, default=0.0,
+                    help="board thickness: turn a solid block hung under a wider top into a ring of boards "
+                         "(no view sees under a table top, so the hull fills it; real aprons are hollow), "
+                         "mirrored about the legs' centre so the hidden sides match the seen ones")
     ap.add_argument("--init", default="", help="start from the box_list of an earlier log instead of a fresh decomposition")
     a = ap.parse_args()
     t0 = time.time()
@@ -259,6 +292,8 @@ def main():
         if not improved or time.time() - t0 > a.time:
             break
         log[f"cost_sweep{sweep}"] = cur
+    if a.apron_prior > 0:
+        boxes, log["apron"] = apron_prior(boxes, a.apron_prior, frame)
     cf, perf = J.cost(boxes, True)
     log.update({"boxes": len(boxes), "cost": cf, "per": perf, "secs": round(time.time() - t0),
                 "box_list": [[round(x, 4) for x in b] for b in boxes]})
