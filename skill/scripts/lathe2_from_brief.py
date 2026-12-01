@@ -475,6 +475,7 @@ def main():
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--open", default="top", choices=["top", "none", "bottom"])
     ap.add_argument("--wall", type=float, default=None)
+    ap.add_argument("--floor-prior", type=float, default=0.1, help="floor height above the outer bottom, as a share of the height, used when the top view cannot place the floor (0 keeps the bottom + half-wall guess)")
     ap.add_argument("--floor-z", type=float, default=None)
     ap.add_argument("--no-search", action="store_true")
     ap.add_argument("--tol", type=float, default=0.5, help="profile knots: Douglas-Peucker tolerance in px")
@@ -537,6 +538,12 @@ def main():
             floor = float(cand.max()) if len(cand) and cand.max() < z1 - 2 * px else z0 + wall
             floor = max(floor, z0 + 0.5 * wall)
             info["floor_guess"] = round(floor, 5)
+            # a gentle taper moves the floor disc's radius by well under a pixel per centimetre of floor
+            # height, so the top view cannot place the floor; if the guess lands at the bottom (a base
+            # thinner than the wall), fall back to the prior (thick base, a share of the height)
+            if a.floor_prior > 0 and floor <= z0 + wall + 0.5 * px:
+                floor = z0 + max(wall, a.floor_prior * (z1 - z0))
+                info["floor_prior"] = round(floor, 5)
     elif wall is None:
         wall = max(0.004, 2 * px)
     if floor is None:
@@ -604,12 +611,18 @@ def main():
             s2 = re.sub(r"(?m)^FLOOR_Z = .*$", "FLOOR_Z = %r" % float(fz), src)
             f = tempfile.mktemp(suffix=".py"); open(f, "w").write(s2)
             c = shade_cost(a.id, f, ("iso",)); os.remove(f); return c
-        probe = [ciso(min(max(g0 + d, lo_z), hi_z)) for d in (-6 * px, 0.0, 6 * px)]
-        info["iso_sees_floor"] = bool(max(probe) - min(probe) > 2.0)
+        # probe the whole height range, not only near the guess: a floor guessed at the bottom sits below
+        # what the iso view can see, so nearby probes all look alike even when a higher floor would show
+        zs = sorted({min(max(g0 + d, lo_z), hi_z) for d in (-6 * px, 0.0, 6 * px)}
+                    | {float(z) for z in np.linspace(lo_z, lo_z + 0.5 * (hi_z - lo_z), 6)})
+        probe = {z: ciso(z) for z in zs}
+        info["iso_sees_floor"] = bool(max(probe.values()) - min(probe.values()) > 2.0)
+        info["floor_probe"] = {round(z, 5): round(c, 1) for z, c in probe.items()}
         best, bc = g0, None
         if info["iso_sees_floor"]:
             # the iso view sees the floor/wall junction: search there (top only moves it by the taper)
-            step = 4 * px; best, bc = g0, probe[1]
+            step = 4 * px
+            best = min(probe, key=probe.get); bc = probe[best]
             for _ in range(7):
                 for cnd in (best - step, best + step):
                     if lo_z <= cnd <= hi_z:
