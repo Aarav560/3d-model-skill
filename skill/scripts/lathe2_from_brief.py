@@ -539,6 +539,8 @@ def main():
     ap.add_argument("--segments", type=int, default=96)
     ap.add_argument("--margin", type=float, default=1.5, help="voxels kept as appendage start this many px outside")
     ap.add_argument("--min-voxels", type=int, default=200)
+    ap.add_argument("--handle", choices=("auto", "trace", "arc"), default="auto",
+                    help="handle model: the traced skeleton, a round C arc, or whichever fits the views better")
     ap.add_argument("--no-handle-refine", action="store_true", help="keep the handle as read from the silhouettes")
     ap.add_argument("--hull-parts", action="store_true", help="keep appendages as hull voxels (no tube fit)")
     a = ap.parse_args()
@@ -782,13 +784,13 @@ def main():
                 st = {k: v / 2 for k, v in st.items()}
             return prm, bc
         c0 = hcost(prm)
-        prm_s, bc_s = refine(dict(prm), c0)
-        ha = arc_handle(hp)
+        prm_s, bc_s = refine(dict(prm), c0) if a.handle != "arc" else (dict(prm), 1e18)
+        ha = arc_handle(hp) if a.handle != "trace" else None
         if ha is not None:
             hp0 = hp; hp = ha; ca = hcost(prm)
             prm_a, bc_a = refine(dict(prm), ca)
             info["handle_arc"] = {"arc": ha["arc"], "cost0": round(ca, 1), "cost": round(bc_a, 1)}
-            if bc_a < bc_s:
+            if a.handle == "arc" or (a.handle == "auto" and bc_a < bc_s):
                 prm, bc = prm_a, bc_a
             else:
                 hp = hp0; prm, bc = prm_s, bc_s
