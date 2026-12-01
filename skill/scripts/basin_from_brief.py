@@ -89,7 +89,9 @@ def superellipse_coord(B):
                 s = ((np.abs(Q[..., 0]) / a_) ** n + (np.abs(Q[..., 1]) / b_) ** n) ** (1 / n)
                 iou = ((s <= 1) & B).sum() / ((s <= 1) | B).sum()
                 if best is None or iou > best[0]:
-                    best = (iou, s)
+                    best = (iou, s, np.clip(Q[..., 0] / a_, -1.5, 1.5), (c, V, a_, b_, n))
+    superellipse_coord.u = best[2]          # signed position along the long axis, -1..1 (for --tilt)
+    superellipse_coord.params = best[3]     # centre (col,row), axes, half-axes in px, exponent (for --exact-inset)
     return np.clip(best[1], 0, 1.5), round(float(best[0]), 4)
 
 
@@ -190,7 +192,8 @@ def polygon_sdf(xy, X, Y):
     return (np.sqrt(d2) * np.where(inside, 1, -1)).reshape(X.shape)
 
 
-def build(frame, masks, occ, lo, vs, B, dist_px, px, rim, depth, wallw, gamma, hmap=None, scoord=None, prism=None):
+def build(frame, masks, occ, lo, vs, B, dist_px, px, rim, depth, wallw, gamma, hmap=None, scoord=None, prism=None,
+          tilt=0.0, ucoord=None, ease=False, sdf_poly=None):
     """Occupancy as a continuous field: hull, minus the region above the basin surface inside the basin."""
     from skimage.measure import marching_cubes
 
@@ -204,10 +207,23 @@ def build(frame, masks, occ, lo, vs, B, dist_px, px, rim, depth, wallw, gamma, h
     fc = (X - c[0]) / px + res / 2 - 0.5; fr = res / 2 - (Y - c[1]) / px - 0.5
     d = ndimage.map_coordinates(ndimage.gaussian_filter(dist_px, 1.0), [fr, fc], order=1, mode="nearest") * px
     inb = ndimage.map_coordinates(B.astype(float), [fr, fc], order=1, mode="nearest") > 0.5
+    if sdf_poly is not None:   # exact inset from the fitted outline curve: no raster staircase, so no wall streaks
+        key = (id(sdf_poly), X.shape)
+        if getattr(build, "_sdf_key", None) != key:
+            build._sdf_key, build._sdf = key, polygon_sdf(sdf_poly, X, Y)
+        d = np.maximum(build._sdf, 0.0); inb = build._sdf > 0
     h = rim - depth * np.minimum(1.0, d / max(wallw, 1e-6)) ** gamma
+    if ease:    # steep at the rim, easing into a flat floor of the same outline inset by wallw (bathtubs)
+        wl = wallw
+        if ucoord is not None and tilt:     # wider wall at one end (a tub's sloped backrest)
+            wl = wallw * np.exp(tilt * ndimage.map_coordinates(ucoord, [fr, fc], order=1, mode="nearest"))
+        h = rim - depth * (1 - (1 - np.minimum(1.0, d / np.maximum(wl, 1e-6))) ** gamma)
     if scoord is not None:   # radial profile: wallw is the exponent u, gamma the exponent v
         sv = ndimage.map_coordinates(scoord, [fr, fc], order=1, mode="nearest")
-        h = rim - depth * np.clip(1 - np.clip(sv, 0, 1) ** wallw, 0, 1) ** gamma
+        we = wallw
+        if ucoord is not None and tilt:     # one end's wall gentler than the other (a tub's sloped backrest)
+            we = wallw * np.exp(tilt * ndimage.map_coordinates(ucoord, [fr, fc], order=1, mode="nearest"))
+        h = rim - depth * np.clip(1 - np.clip(sv, 0, 1) ** we, 0, 1) ** gamma
     if hmap is not None:   # refined per-pixel heights (rim outside the basin)
         h = ndimage.map_coordinates(np.where(np.isnan(hmap), rim, hmap), [fr, fc], order=1, mode="nearest")
     if prism is not None:   # straight-sided block: exact flat walls, top and bottom
@@ -311,7 +327,11 @@ def main():
     ap.add_argument("--depth", type=float, default=None); ap.add_argument("--wallw", type=float, default=None)
     ap.add_argument("--gamma", type=float, default=1.0)
     ap.add_argument("--sub", type=int, default=2)
-    ap.add_argument("--profile", default="radial", choices=["radial", "inset", "superellipse"], help="radial: h = RIM - DEPTH*(1-s^U)^V; inset: by distance from the outline")
+    ap.add_argument("--profile", default="radial", choices=["radial", "inset", "ease", "superellipse"], help="radial: h = RIM - DEPTH*(1-s^U)^V; inset: by distance from the outline")
+    ap.add_argument("--round-parts", action="store_true", help="parts standing on a flat-sided block (taps, knobs) are round in the top view: keep the ellipse inscribed in each one's square hull footprint")
+    ap.add_argument("--exact-inset", action="store_true", help="ease and inset: measure the inset as the exact distance to the fitted outline curve, not from the pixel mask (removes wall streaks)")
+    ap.add_argument("--tilt", action="store_true", help="superellipse only: also search a wall exponent that changes "
+                    "along the long axis (tubs with one sloped end)")
     ap.add_argument("--refine", action="store_true", help="per-pixel top-view shape from shading after the fit")
     ap.add_argument("--edge", type=float, default=0.17); ap.add_argument("--w-smooth", type=float, default=0.05)
     a = ap.parse_args()
@@ -328,22 +348,60 @@ def main():
     occ, lo, vs = carve(frame, masks, a.sub)
     z0 = frame["bbox_min"][2]
     S = radial_coord(B) if a.profile == "radial" else None
-    se_iou = None
+    se_iou = None; U = None; se_poly = None
+    if a.profile == "ease" or (a.profile == "inset" and a.exact_inset):
+        # steep walls show every ragged pixel of an outline read from shading as a vertical streak: take the
+        # outline from a fitted superellipse (rounded rectangle or oval) and measure the inset from that
+        S2, se_iou = superellipse_coord(B)
+        B = S2 <= 1.0; dist_px = ndimage.distance_transform_edt(B)
+        if a.exact_inset:
+            (cc_, V_, a_, b_, n_) = superellipse_coord.params
+            t = np.linspace(0, 2 * np.pi, 361)[:-1]
+            uu = a_ * np.sign(np.cos(t)) * np.abs(np.cos(t)) ** (2 / n_); vv = b_ * np.sign(np.sin(t)) * np.abs(np.sin(t)) ** (2 / n_)
+            pc = cc_[None, :] + uu[:, None] * V_[:, 0][None, :] + vv[:, None] * V_[:, 1][None, :]   # (col, row)
+            cw = frame["center"]
+            se_poly = np.c_[cw[0] + (pc[:, 0] + 0.5 - res / 2) * px, cw[1] + (res / 2 - pc[:, 1] - 0.5) * px]
     if a.profile == "superellipse":
         S, se_iou = superellipse_coord(B)
+        if a.tilt:
+            U = superellipse_coord.u
         B = S <= 1.0; dist_px = ndimage.distance_transform_edt(B)
     prism = None if a.no_prism else prism_outline(frame, masks)
     if prism is not None and a.prism_grow:
         prism = (grow_polygon(prism[0], a.prism_grow * frame["view_width"] / masks["top_mask"].shape[0]), prism[1])
     if prism is not None and a.rim_z is None:
         rim = prism[1]
+    round_info = {}
+    if a.round_parts and prism is not None:
+        # parts standing on the block (taps, knobs) come from the hull as square columns, since front and right
+        # silhouettes cannot round them; when the top view shows them as discs, keep only the inscribed ellipse
+        zs_ = lo[2] + vs * np.arange(occ.shape[2]); up_ = zs_ > prism[1] + vs
+        foot = occ[:, :, up_].any(2); lab_, nl_ = ndimage.label(foot); rounded = 0
+        for k in range(1, nl_ + 1):
+            ii, jj = np.nonzero(lab_ == k)
+            if len(ii) < 4:
+                continue
+            ci, cj = (ii.min() + ii.max()) / 2, (jj.min() + jj.max()) / 2
+            ri, rj = (ii.max() - ii.min() + 1) / 2, (jj.max() - jj.min() + 1) / 2
+            I, J = np.mgrid[0:occ.shape[0], 0:occ.shape[1]]
+            E = ((I - ci) / ri) ** 2 + ((J - cj) / rj) ** 2 <= 1.0
+            cut = (lab_ == k) & ~E
+            occ[:, :, up_] &= ~cut[:, :, None]; rounded += 1
+        round_info["rounded_parts"] = rounded
     if S is None:
-        P = {"depth": a.depth or 0.5 * (rim - z0), "wallw": a.wallw or 0.35 * dist_px.max() * px, "gamma": a.gamma}
+        P = {"depth": a.depth or 0.5 * (rim - z0), "wallw": a.wallw or 0.35 * dist_px.max() * px,
+             "gamma": a.gamma if a.profile != "ease" or a.gamma != 1.0 else 2.5}
+        if a.profile == "ease" and a.tilt:
+            U = superellipse_coord.u; P["tilt"] = 0.0
     else:
         P = {"depth": a.depth or 0.5 * (rim - z0), "wallw": a.wallw or 2.0, "gamma": a.gamma if a.gamma != 1.0 else 0.6}
+        if U is not None:
+            P["tilt"] = 0.0
     def make(p, path):
-        v, f = build(frame, masks, occ, lo, vs, B, dist_px, px, rim, p["depth"], p["wallw"], p["gamma"], scoord=S, prism=prism)
-        write(path, v, f, "RIM=%.5f DEPTH=%.5f WALLW=%.5f GAMMA=%.3f" % (rim, p["depth"], p["wallw"], p["gamma"]))
+        v, f = build(frame, masks, occ, lo, vs, B, dist_px, px, rim, p["depth"], p["wallw"], p["gamma"], scoord=S, prism=prism,
+                     tilt=p.get("tilt", 0.0), ucoord=U, ease=a.profile == "ease", sdf_poly=se_poly)
+        write(path, v, f, "RIM=%.5f DEPTH=%.5f WALLW=%.5f GAMMA=%.3f TILT=%.3f" % (rim, p["depth"], p["wallw"], p["gamma"],
+                                                                              p.get("tilt", 0.0)))
     region = None; fixed_depth = False; up = None
     if a.iso_region:
         f = tempfile.mktemp(suffix=".py"); make(dict(P, depth=1e-4), f)
@@ -365,15 +423,23 @@ def main():
     def cost(p):
         f = tempfile.mktemp(suffix=".py"); make(p, f)
         c = shade_cost(a.id, f, region=region); os.remove(f); return c
-    info = {**floor_info, "prism_sides": 0 if prism is None else len(prism[0]), "block_top": None if prism is None else round(float(prism[1]), 5), "rim_z": round(rim, 5), "basin_px": int(B.sum()), "superellipse_iou": se_iou, "max_inset": round(float(dist_px.max() * px), 5)}
+    info = {**floor_info, **round_info, "prism_sides": 0 if prism is None else len(prism[0]), "block_top": None if prism is None else round(float(prism[1]), 5), "rim_z": round(rim, 5), "basin_px": int(B.sum()), "superellipse_iou": se_iou, "max_inset": round(float(dist_px.max() * px), 5)}
     if not a.no_search:
         best = cost(P)
         steps = {"depth": 0.25 * P["depth"], "wallw": 0.3 * P["wallw"], "gamma": 0.3 if S is None else 0.15}
-        lim = {"depth": (0.02 * (rim - z0), rim - z0 - vs), "wallw": (px, dist_px.max() * px * 1.5), "gamma": (0.3, 3.0)}
+        lim = {"depth": (0.02 * (rim - z0), rim - z0 - vs), "wallw": (px, dist_px.max() * px * 1.5),
+               "gamma": (0.3, 3.0) if a.profile != "ease" else (1.0, 8.0)}
         if S is not None:
             steps["wallw"] = 0.8; lim["wallw"] = (0.3, 40.0); lim["gamma"] = (0.1, 4.0)
+        keys = ["wallw", "gamma"] if fixed_depth else ["depth", "wallw", "gamma"]
+        if "tilt" in P:
+            steps["tilt"] = 0.6; lim["tilt"] = (-3.0, 3.0); keys.append("tilt")
+            for tv in (-1.5, -0.75, 0.75, 1.5):     # which end slopes is unknown: try both before the descent
+                q = dict(P, tilt=tv); c = cost(q)
+                if c < best:
+                    best, P = c, q
         for _ in range(a.rounds):
-            for k in (("wallw", "gamma") if fixed_depth else ("depth", "wallw", "gamma")):
+            for k in keys:
                 improved = True
                 while improved:
                     improved = False
