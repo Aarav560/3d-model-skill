@@ -132,12 +132,33 @@ def starts(frame, masks, n):
     cx, cy = (bmin[:2] + bmax[:2]) / 2
     a0, b0 = dims[0] / 2, dims[1] / 2
     out = []
-    for yaw in (0, math.pi / 2, math.pi, -math.pi / 2):
-        aa, bb = (a0, b0) if yaw in (0, math.pi) else (b0, a0)
-        for th in (0.5, 0.9):
+    for th in (0.5, 0.9):                              # every yaw first, so a few starts still cover all four
+        for yaw in (0, math.pi / 2, math.pi, -math.pi / 2):
+            aa, bb = (a0, b0) if yaw in (0, math.pi) else (b0, a0)
             out.append([cx, cy, yaw, aa * 0.95, bb * 0.95, dims[2] * 0.25, 0.5, 0.002 * frame["diag"] / 0.25,
                         1.0, th, 0.0, 0.0, 0.0, 0.0, 0.0])
     return out[:n] if n < len(out) else out
+
+
+def measured_starts(frame, masks, cost, n):
+    """Starts measured from the brief: centre, yaw and semi-axes from the top view's moments
+    (both valves share the hinge end, so the union spans the bottom valve), then a coarse grid
+    over hinge side, opening angle and cap depth, keeping the n cheapest by outline cost."""
+    m = masks["top_mask"]; res = m.shape[0]; px = frame["view_width"] / res; c0 = np.array(frame["center"])
+    rr, cc = np.nonzero(m)
+    X = np.stack([(cc + 0.5 - res / 2) * px + c0[0], (res / 2 - rr - 0.5) * px + c0[1]], 1)
+    mu = X.mean(0); w, E = np.linalg.eigh(np.cov((X - mu).T))
+    a, b = 2 * np.sqrt(w[1]), 2 * np.sqrt(w[0]); yaw0 = math.atan2(E[1, 1], E[0, 1])
+    t = 0.002 * frame["diag"] / 0.25
+    cand = []
+    for yaw in (yaw0, yaw0 + math.pi):
+        for th in (-0.25, -0.45, -0.65, -0.85, -1.05):       # the lid opens at negative theta
+            for cf in (0.3, 0.5, 0.7):
+                # the bottom valve's centre sits half its length from the shared hinge end
+                p = [mu[0], mu[1], yaw, a, b, cf * b, 0.5, t, 1.0, th, 0.0, 0.0, 0.0, 0.0, 0.0]
+                cand.append((cost(np.array(p)), p))
+    cand.sort(key=lambda z: z[0])
+    return [p for _, p in cand[:n]]
 
 
 def main():
@@ -153,19 +174,21 @@ def main():
     ref = sample_dirs(a.id)["ref"]
     frame = json.load(open(os.path.join(ref, "frame.json")))
     masks = dict(np.load(os.path.join(ref, "masks.npz")))
-    fit = Fit(frame, masks)
+    fit = Fit(frame, masks); raw_cost = fit.cost
     if a.fix_t is not None:
         full = fit.cost
         fit.cost = lambda q: full(np.insert(q, 7, a.fix_t))
     best = None
-    p0s = [(list(json.load(open(a.init))["params"].values()) + [0.0] * 7)[:len(NAMES)]] if a.init else starts(frame, masks, a.starts)
+    p0s = [(list(json.load(open(a.init))["params"].values()) + [0.0] * 7)[:len(NAMES)]] if a.init else measured_starts(frame, masks, raw_cost, a.starts)
+    shape_cost = fit.cost
     for p0 in p0s:
+        p0 = list(p0)[:13]; th0 = p0[9]
         if a.fix_t is not None:
-            p0 = list(p0); del p0[7]
-        r = minimize(fit.cost, np.array(p0, float), method="Powell",
+            del p0[7]
+        r = minimize(shape_cost, np.array(p0, float), method="Powell",
                      options={"maxiter": 3000, "xtol": 1e-5, "ftol": 1e-6})
-        r = minimize(fit.cost, r.x, method="Nelder-Mead", options={"maxiter": 2000, "xatol": 1e-6, "fatol": 1e-7})
-        print(json.dumps({"start_yaw": round(p0[2], 2), "start_theta": p0[-2], "cost": round(float(r.fun), 4)}),
+        r = minimize(shape_cost, r.x, method="Nelder-Mead", options={"maxiter": 2000, "xatol": 1e-6, "fatol": 1e-7})
+        print(json.dumps({"start_yaw": round(p0[2], 2), "start_theta": round(th0, 2), "cost": round(float(r.fun), 4)}),
               flush=True)
         if a.fix_t is not None:
             r.x = np.insert(r.x, 7, a.fix_t)
