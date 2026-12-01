@@ -102,6 +102,30 @@ class Judge:
                     for v in views}
         self.rawd = {v: ndimage.binary_dilation(self.raw[v], iterations=2) for v in views}
 
+    def line_coords(self, ax, min_px=4):
+        """World coordinates along axis ax of the brief's straight depth-edge lines, from the views that show
+        that axis across the image (rows or columns), as centres of pixels where a line runs."""
+        if not hasattr(self, "_lc"):
+            self._lc = {}
+        if ax in self._lc:
+            return self._lc[ax]
+        c = np.array(self.frame["center"]); out = set()
+        for v in self.views:
+            if v == "iso":
+                continue
+            f, r, u = basis(*VIEWS[v])
+            raw = self.raw[v]
+            for vec, prof, sgn in ((r, raw.sum(0), 1.0), (u, raw.sum(1), -1.0)):
+                if abs(abs(vec[ax]) - 1) > 1e-6:
+                    continue
+                for i in np.nonzero(prof >= min_px)[0]:
+                    # a line pixel lies on the outer side of the jump: try both pixel edges
+                    k0 = (i + 0.5 - self.res / 2) * self.px * sgn
+                    for dk in (-0.5, 0.5):
+                        out.add(round(float(c[ax] + vec[ax] * (k0 + dk * self.px)), 6))
+        self._lc[ax] = sorted(out)
+        return self._lc[ax]
+
     def depth(self, boxes, v):
         O, f = self.rays[v]
         zb = np.full(len(O), np.inf)
@@ -262,6 +286,9 @@ def main():
     ap.add_argument("--seed-bands", action="store_true",
                     help="start from boxes stacked by the rows where the front and right outlines keep their width "
                          "(case furniture: top, carcass and plinth a few pixels apart), plus boxes for what they miss")
+    ap.add_argument("--line-jumps", action="store_true",
+                    help="also try moving each box face straight onto the brief's depth-edge lines (faces hidden "
+                         "inside the outline, like a hub narrower than the base under it)")
     ap.add_argument("--init", default="", help="start from the box_list of an earlier log instead of a fresh decomposition")
     a = ap.parse_args()
     t0 = time.time()
@@ -320,6 +347,25 @@ def main():
                         break
                 if dropped:
                     break
+        # jump moves: put a box face straight onto a depth-edge line of the brief. A face hidden inside the
+        # silhouette (a stand's hub set back within a wide base) gets no pull from the outline and only a few
+        # pixels of pull per step from the lines, so small steps stall before reaching it
+        if a.line_jumps:
+            for bi in range(len(boxes)):
+                for k in range(6):
+                    ax = k // 2
+                    best = None
+                    for val in J.line_coords(ax):
+                        if abs(val - boxes[bi][k]) < 0.75 * J.px:
+                            continue
+                        trial = [list(b) for b in boxes]; trial[bi][k] = val
+                        if trial[bi][2 * ax] >= trial[bi][2 * ax + 1] - 0.25 * J.px:
+                            continue
+                        c = J.cost(trial)
+                        if c < cur and (best is None or c < best[0]):
+                            best = (c, trial)
+                    if best is not None:
+                        cur, boxes = best; improved = True; log["moves"] += 1; log["jumps"] = log.get("jumps", 0) + 1
         for st in steps:
             for bi in range(len(boxes)):
                 for k in range(6):

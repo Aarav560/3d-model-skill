@@ -399,6 +399,7 @@ def handle_from_views(masks, bsil, frame, cx, cy, outer, px, res, margin, seg=24
         keep_[i] = False; i -= 1
     Cs, hw = Cs[keep_], hw[keep_]
     R2 = list(Cs[:, 0] * step); Z2 = list(zz[0] + Cs[:, 1] * step); hw = list(hw)
+    skel = (np.array(R2), np.array(Z2), float(np.median(hw)))
     rb_ = lambda z: float(np.interp(z, outer[:, 1], outer[:, 0]))
     # skeleton ends stop short: an end near the body is extended along its tangent until it is inside the body;
     # a free end (spout tip) by its half width
@@ -425,6 +426,50 @@ def handle_from_views(masks, bsil, frame, cx, cy, outer, px, res, margin, seg=24
     R2, Z2, hw = np.array(R2), np.array(Z2), np.array(hw)
     if os.environ.get("L2_DEBUG"):
         print("ends", [(round(R2[i], 4), round(Z2[i], 4), round(rb_(Z2[i]), 4)) for i in (0, 1, -2, -1)], len(R2), file=sys.stderr)
+    hp = {"R2": R2, "Z2": Z2, "hw": hw, "half_t": half_t, "phi": phi, "tc": tc, "skel": skel, "outer": outer}
+    verts, tris = tube_mesh(cx, cy, hp, seg)
+    return verts, tris, {"phi_deg": round(math.degrees(phi), 1), "view": view, "half_t": round(half_t, 5),
+                         "hw_med": round(float(np.median(hw)), 5)}, hp
+
+
+def arc_handle(hp):
+    """The same handle as one circular arc of round tube (the usual cup handle): a circle fitted to the free part
+    of the skeleton, kept where it is outside the body and run a tube radius into it at both ends."""
+    R, Z, hmed = hp["skel"]; outer = hp["outer"]
+    rb = lambda z: np.interp(z, outer[:, 1], outer[:, 0])
+    free = R > rb(Z) + hmed
+    if free.sum() < 6:
+        return None
+    x, y = R[free], Z[free]
+    A = np.stack([x, y, np.ones_like(x)], 1); bb = x ** 2 + y ** 2
+    sol = np.linalg.lstsq(A, bb, rcond=None)[0]
+    rc, zc = sol[0] / 2, sol[1] / 2; Ra = math.sqrt(max(sol[2] + rc ** 2 + zc ** 2, 1e-12))
+    th = np.linspace(-math.pi, math.pi, 721)
+    ar, az = rc + Ra * np.cos(th), zc + Ra * np.sin(th)
+    out = ar > rb(az) - hmed
+    i = int(np.argmax(ar))
+    if not out[i]:
+        return None
+    lo = i
+    while out[(lo - 1) % len(th)] and (i - lo) < len(th) - 1:
+        lo -= 1
+    hi = i
+    while out[(hi + 1) % len(th)] and (hi - lo) < len(th) - 1:
+        hi += 1
+    idx = np.arange(lo, hi + 1) % len(th)
+    if len(idx) < 10 or len(idx) > len(th) - 10:
+        return None
+    q = dict(hp); q["R2"] = ar[idx]; q["Z2"] = az[idx]; q["hw"] = np.full(len(idx), hmed)
+    q["arc"] = (round(float(rc), 5), round(float(zc), 5), round(Ra, 5))
+    return q
+
+
+def tube_mesh(cx, cy, hp, seg=24, k_hw=1.0, k_t=1.0, dphi=0.0, dtc=0.0, k_r=1.0):
+    """Sweep an elliptic section along a handle's centre line (R2, Z2) in the vertical plane at azimuth phi, offset
+    tc sideways; k_* scale the in-plane half width, the out-of-plane half thickness and the reach beyond the body."""
+    phi = hp["phi"] + dphi; d = np.array([math.cos(phi), math.sin(phi)]); nrm = np.array([-d[1], d[0], 0.0])
+    R2 = np.asarray(hp["R2"]); r0 = float(R2.min()); R2 = r0 + (R2 - r0) * k_r
+    Z2 = np.asarray(hp["Z2"]); hw = np.asarray(hp["hw"]) * k_hw; half_t = hp["half_t"] * k_t; tc = hp["tc"] + dtc
     W = np.stack([cx + R2 * d[0] + tc * nrm[0], cy + R2 * d[1] + tc * nrm[1], Z2], 1)
     verts, tris = [], []
     n = len(W)
@@ -443,9 +488,7 @@ def handle_from_views(masks, bsil, frame, cx, cy, outer, px, res, margin, seg=24
     for jj in range(seg):
         j2 = (jj + 1) % seg
         tris.append((c0, j2, jj)); tris.append((c1, (n - 1) * seg + jj, (n - 1) * seg + j2))
-    return np.array(verts, np.float32), np.array(tris, np.int32), {"phi_deg": round(math.degrees(phi), 1),
-                                                                   "view": view, "half_t": round(half_t, 5),
-                                                                   "hw_med": round(float(np.median(hw)), 5)}
+    return np.array(verts, np.float32), np.array(tris, np.int32)
 
 
 def write(path, frame, cx, cy, outer, wall, floor, open_, extra, seg, cone=None):
@@ -461,7 +504,9 @@ def write(path, frame, cx, cy, outer, wall, floor, open_, extra, seg, cone=None)
                                          nv=len(v), nf=len(f), data=data))
 
 
-def shade_cost(sid, code, views=("top", "iso")):
+def shade_cost(sid, code, views=("top", "iso"), regions=None, keep_masks=None):
+    """Grey difference inside both masks plus mask XOR, summed over views; regions limits each view to a
+    pixel mask; keep_masks (a dict) receives this render's masks."""
     d = sample_dirs(sid)["ref"]
     cap = tempfile.mkdtemp(prefix="l2_")
     st = capture(code, cap, frame=os.path.join(d, "frame.json"), occupancy=False)
@@ -471,8 +516,11 @@ def shade_cost(sid, code, views=("top", "iso")):
     tot = 0.0
     for v in views:
         a = load_gray(os.path.join(d, f"view_{v}.png")); b = load_gray(os.path.join(cap, f"view_{v}.png"))
-        m = RM[v + "_mask"] & AM[v + "_mask"]
-        tot += float(np.abs(a - b)[m].sum()) + float((RM[v + "_mask"] ^ AM[v + "_mask"]).sum())
+        g = regions[v] if regions is not None else np.ones(a.shape, bool)
+        m = RM[v + "_mask"] & AM[v + "_mask"] & g
+        tot += float(np.abs(a - b)[m].sum()) + float(((RM[v + "_mask"] ^ AM[v + "_mask"]) & g).sum())
+        if keep_masks is not None:
+            keep_masks[v] = AM[v + "_mask"].copy()
     shutil.rmtree(cap, ignore_errors=True)
     return tot
 
@@ -491,6 +539,7 @@ def main():
     ap.add_argument("--segments", type=int, default=96)
     ap.add_argument("--margin", type=float, default=1.5, help="voxels kept as appendage start this many px outside")
     ap.add_argument("--min-voxels", type=int, default=200)
+    ap.add_argument("--no-handle-refine", action="store_true", help="keep the handle as read from the silhouettes")
     ap.add_argument("--hull-parts", action="store_true", help="keep appendages as hull voxels (no tube fit)")
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]
@@ -603,8 +652,9 @@ def main():
     keep = np.isin(lab, [i + 1 for i, s in enumerate(sizes) if s >= a.min_voxels])
     extra = None
     hv = None if a.hull_parts else handle_from_views(masks, bsil, frame, cx, cy, outer, px, res, a.margin)
+    hp = None
     if hv is not None:
-        extra = (hv[0], hv[1]); info["handle"] = hv[2]
+        extra = (hv[0], hv[1]); info["handle"] = hv[2]; hp = hv[3]
     elif keep.any():
         keep = ndimage.binary_dilation(keep, iterations=int(math.ceil(a.margin * 2)) + 1) & occ
         extra = mesh(keep, lo, vs)
@@ -689,6 +739,64 @@ def main():
         floor = best
         info["floor_search"] = round(best, 5)
         write(a.out, frame, cx, cy, outer, wall, floor, a.open, extra, a.segments)
+    if hp is not None and not a.no_handle_refine:
+        # the handle read from the silhouettes is right in outline but its tube section and reach are rough:
+        # refine section, reach, azimuth and side offset together against all four views
+        prm = {"k_hw": 1.0, "k_t": 1.0, "k_r": 1.0, "dphi": 0.0, "dtc": 0.0}
+        steps = {"k_hw": 0.15, "k_t": 0.15, "k_r": 0.04, "dphi": 0.03, "dtc": px}
+        def hcost(q):
+            v, f = tube_mesh(cx, cy, hp, 24, **q)
+            tmp = tempfile.mktemp(suffix=".py")
+            write(tmp, frame, cx, cy, outer, wall, floor, a.open, (v, f), a.segments, cone)
+            c = shade_cost(a.id, tmp, ("front", "right", "top", "iso")); os.remove(tmp); return c
+        V4 = ("front", "right", "top", "iso")
+        # score only around the handle: the body's own small shading errors would drown the handle's signal
+        bm, hm = {}, {}
+        tmp = tempfile.mktemp(suffix=".py"); write(tmp, frame, cx, cy, outer, wall, floor, a.open, None, a.segments, cone)
+        shade_cost(a.id, tmp, V4, keep_masks=bm); os.remove(tmp)
+        tmp = tempfile.mktemp(suffix=".py"); write(tmp, frame, cx, cy, outer, wall, floor, a.open, extra, a.segments, cone)
+        shade_cost(a.id, tmp, V4, keep_masks=hm); os.remove(tmp)
+        RMk = np.load(os.path.join(sample_dirs(a.id)["ref"], "masks.npz"))
+        regions = {v: ndimage.binary_dilation((RMk[v + "_mask"] | hm[v]) & ~ndimage.binary_erosion(bm[v], iterations=2),
+                                              iterations=6) for v in V4}
+        def hcost(q):
+            v, f = tube_mesh(cx, cy, hp, 24, **q)
+            tmp = tempfile.mktemp(suffix=".py")
+            write(tmp, frame, cx, cy, outer, wall, floor, a.open, (v, f), a.segments, cone)
+            c = shade_cost(a.id, tmp, V4, regions); os.remove(tmp); return c
+        def refine(prm, bc):
+            st = dict(steps)
+            for _ in range(4):
+                moved = True
+                while moved:
+                    moved = False
+                    for k in prm:
+                        for sg in (-1, 1):
+                            q = dict(prm); q[k] += sg * st[k]
+                            if q["k_hw"] <= 0.2 or q["k_t"] <= 0.2:
+                                continue
+                            cc = hcost(q)
+                            if cc < bc:
+                                prm, bc, moved = q, cc, True
+                                break
+                st = {k: v / 2 for k, v in st.items()}
+            return prm, bc
+        c0 = hcost(prm)
+        prm_s, bc_s = refine(dict(prm), c0)
+        ha = arc_handle(hp)
+        if ha is not None:
+            hp0 = hp; hp = ha; ca = hcost(prm)
+            prm_a, bc_a = refine(dict(prm), ca)
+            info["handle_arc"] = {"arc": ha["arc"], "cost0": round(ca, 1), "cost": round(bc_a, 1)}
+            if bc_a < bc_s:
+                prm, bc = prm_a, bc_a
+            else:
+                hp = hp0; prm, bc = prm_s, bc_s
+        else:
+            prm, bc = prm_s, bc_s
+        info["handle_refine"] = {"cost0": round(c0, 1), "cost": round(bc, 1), **{k: round(v, 4) for k, v in prm.items()}}
+        extra = tube_mesh(cx, cy, hp, 24, **prm)
+        write(a.out, frame, cx, cy, outer, wall, floor, a.open, extra, a.segments, cone)
     info.update(wall=round(wall, 5), floor_z=round(floor, 5))
     print(json.dumps(info))
 

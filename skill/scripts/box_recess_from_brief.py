@@ -55,8 +55,8 @@ def write_program(boxes, path):
 
 
 class Judge:
-    def __init__(self, ref, views):
-        self.ref = ref; self.views = views
+    def __init__(self, ref, views, mode="grey"):
+        self.ref = ref; self.views = views; self.mode = mode
         self.masks = dict(np.load(os.path.join(ref, "masks.npz")))
         self.gray = {v: load_gray(os.path.join(ref, f"view_{v}.png")) for v in views}
         self.n = 0
@@ -74,7 +74,13 @@ class Judge:
             for v in self.views:
                 r = self.masks[f"{v}_mask"]; a = A[f"{v}_mask"]
                 g = load_gray(os.path.join(tmp, "cap", f"view_{v}.png"))
-                tot += float(np.abs(self.gray[v] - g)[r & a].sum()) + float((r ^ a).sum())
+                if self.mode == "grad":
+                    # compare shading edges, not grey levels: a part in another colour (lighter drawer fronts)
+                    # shifts every grey level on its face but leaves the recess edges where they are
+                    gy0, gx0 = np.gradient(self.gray[v]); gy1, gx1 = np.gradient(g)
+                    tot += 4.0 * float((np.abs(gx0 - gx1) + np.abs(gy0 - gy1))[r & a].sum()) + float((r ^ a).sum())
+                else:
+                    tot += float(np.abs(self.gray[v] - g)[r & a].sum()) + float((r ^ a).sum())
             return tot
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -145,6 +151,8 @@ def main():
     ap.add_argument("--init", required=True, help="a box_union log (its box_list)")
     ap.add_argument("--log", default="")
     ap.add_argument("--views", default="iso")
+    ap.add_argument("--cost", choices=("grey", "grad"), default="grey",
+                    help="grad compares shading edges, for parts in more than one colour")
     ap.add_argument("--margin", type=float, default=0.03, help="keep a recess only if it lowers the cost by this share")
     ap.add_argument("--max-rim", type=float, default=0.08)
     ap.add_argument("--free-hidden", action="store_true",
@@ -156,7 +164,7 @@ def main():
     frame = json.load(open(os.path.join(ref, "frame.json")))
     px = frame["view_width"] / frame.get("res_px", 256)
     boxes = [list(map(float, b)) for b in json.load(open(a.init))["box_list"]]
-    J = Judge(ref, a.views.split(","))
+    J = Judge(ref, a.views.split(","), a.cost)
     to_cam = -np.asarray(basis(*VIEWS["iso"])[0], float)
     cur = J(boxes)
     log = {"base_cost": round(cur, 1), "px": round(px, 5), "faces": []}
