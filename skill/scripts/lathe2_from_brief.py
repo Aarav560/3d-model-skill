@@ -483,6 +483,7 @@ def main():
     ap.add_argument("--open", default="top", choices=["top", "none", "bottom"])
     ap.add_argument("--wall", type=float, default=None)
     ap.add_argument("--inner", choices=("auto", "cone", "offset"), default="auto", help="inner wall: offset of the outer wall, or one straight cone between the rim's inner edge and the floor disc (auto: cone when that ring is 2 px or wider)")
+    ap.add_argument("--flat-tol", type=float, default=0.03, help="floor-grid costs within this fraction of the best count as one flat band")
     ap.add_argument("--floor-prior", type=float, default=0.1, help="floor height above the outer bottom, as a share of the height, used when the top view cannot place the floor (0 keeps the bottom + half-wall guess)")
     ap.add_argument("--floor-z", type=float, default=None)
     ap.add_argument("--no-search", action="store_true")
@@ -625,7 +626,15 @@ def main():
         lo_z, hi_z = z0 + 0.3 * wall, z1 - 2 * wall
         grid = {float(z): ctop(z) for z in np.linspace(lo_z, hi_z, 12)}
         best = min(grid, key=grid.get); bc = grid[best]; step = (hi_z - lo_z) / 11
-        for _ in range(8):
+        flat = [z for z, c in grid.items() if c <= bc * (1 + a.flat_tol)]
+        hidden = max(flat) - min(flat) >= 0.3 * (hi_z - lo_z)
+        info["floor_hidden"] = bool(hidden)
+        if hidden:
+            # a wide band of floor heights all render alike: the floor is out of sight in every view, so the shading
+            # cannot place it; keep the prior guess (clamped into the band it must lie in) instead of the band's
+            # arbitrary minimum
+            best = float(np.clip(floor, lo_z, max(flat)))
+        for _ in range(0 if hidden else 8):
             step /= 2
             for cnd in (best - step, best + step):
                 if lo_z <= cnd <= hi_z:
