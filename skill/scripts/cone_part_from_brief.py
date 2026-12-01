@@ -200,6 +200,20 @@ def main():
         x0 = np.r_[q[:3], math.acos(np.clip(dd[2], -1, 1)), math.atan2(dd[1], dd[0]), math.radians(q[6]), q[7]]
     best = optimize.minimize(loss, x0, method="Nelder-Mead",
                              options={"maxiter": 0 if a.fit else 1500, "xatol": 1e-5, "fatol": 1e-5})
+    starts = {"pca": round(float(best.fun), 4)}
+    if not a.fit:
+        # the blob's main axis and which end is wide are guesses (an arm joint on the blob tips both): also start
+        # from the flipped axis and from the other two principal axes, both ways, and keep the best fit
+        for name, dd in (("flip", -d0), ("pc2", vt[1]), ("pc2-", -vt[1]), ("pc3", vt[2]), ("pc3-", -vt[2])):
+            ss = (P - m) @ dd; l_s, h_s = np.percentile(ss, 2), np.percentile(ss, 98)
+            rr_ = np.linalg.norm((P - m) - ss[:, None] * dd, axis=1)
+            r_h = np.percentile(rr_[ss > h_s - 0.2 * (h_s - l_s)], 90)
+            Ls = max(h_s - l_s, 4 * vs); As = m + l_s * dd
+            xs = np.r_[As, math.acos(np.clip(dd[2], -1, 1)), math.atan2(dd[1], dd[0]), math.atan2(max(r_h, vs), Ls), Ls]
+            rs = optimize.minimize(loss, xs, method="Nelder-Mead", options={"maxiter": 1500, "xatol": 1e-5, "fatol": 1e-5})
+            starts[name] = round(float(rs.fun), 4)
+            if rs.fun < best.fun - 1e-6:
+                best = rs
     x = best.x
     for _ in range(0 if a.fit else 2):   # restart to escape the simplex collapsing
         r2 = optimize.minimize(loss, x, method="Nelder-Mead", options={"maxiter": 1500, "xatol": 1e-5, "fatol": 1e-5})
@@ -273,7 +287,7 @@ def main():
         "Hull plus a fitted open cone shade (cone_part_from_brief); no ground truth used.")
     open(a.out, "w").write(src)
     print(json.dumps({"blob_vox": int(comp.sum()), "sil_loss": round(float(best.fun), 4),
-                      "apex": [round(float(t), 4) for t in A], "axis": [round(float(t), 3) for t in d],
+                      "starts": starts, "apex": [round(float(t), 4) for t in A], "axis": [round(float(t), 3) for t in d],
                       "half_angle_deg": round(math.degrees(al), 2), "length": round(float(L), 4),
                       "tip_cut": round(float(s0 or 0), 4), "rods": rinfo, "shell": not a.solid, "wall": a.wall}))
 
