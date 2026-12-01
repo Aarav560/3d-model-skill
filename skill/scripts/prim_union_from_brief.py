@@ -458,6 +458,9 @@ def radial_legs(J, prims, n, vs, t_end):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--drop-shade-rods", action="store_true",
+                    help="drop rods lying mostly inside the shade cone (hull left in its mouth); can drop real arm "
+                         "ends too, so shade_refine_from_brief --clean-rods, which checks each drop by rendering, is safer")
     ap.add_argument("--cone", default="", help="cone_part_from_brief log (JSON line) with apex/axis/half_angle_deg/length/tip_cut")
     ap.add_argument("--sub", type=int, default=2)
     ap.add_argument("--wall", type=float, default=0.002)
@@ -562,6 +565,27 @@ def main():
         print(json.dumps({"sweep": sweep, "cost": cur, "prims": len(prims), "secs": round(time.time() - t0)}), flush=True)
         if not improved or time.time() - t0 > a.time:
             break
+    if a.drop_shade_rods:
+        # hull material the shade cut-out missed (a shell hugging the cone, a plug across its mouth) turns into
+        # short rods that the outline-and-edge judge keeps; seen through the mouth they are junk. Drop rods lying
+        # mostly within the shade's own radius from a tenth of its length to just past the rim
+        cones = [p for k, p in prims if k == "cone"]
+        if cones:
+            kept, nd = [], 0
+            for kind, p in prims:
+                if kind == "rod":
+                    ar, br = np.array(p[0:3]), np.array(p[3:6])
+                    Pr = np.array([ar + (br - ar) * t for t in np.linspace(0, 1, 9)])
+                    hit = np.zeros(9, bool)
+                    for cp in cones:
+                        dd = dir_from(cp[3], cp[4]); w = Pr - np.array(cp[0:3]); s_ = w @ dd
+                        rr = np.sqrt(np.maximum((w * w).sum(1) - s_ * s_, 0))
+                        hit |= ((s_ >= 0.1 * cp[6]) & (s_ <= 1.15 * cp[6])
+                                & (rr <= np.clip(s_, 0, cp[6]) * math.tan(cp[5]) + max(0.01, 2 * p[6])))
+                    if hit.mean() >= 0.6:
+                        nd += 1; continue
+                kept.append([kind, p])
+            prims = kept; log["shade_rods_dropped"] = nd
     cf, perf = J.cost(prims, True)
     log.update({"cost": cf, "per": perf, "secs": round(time.time() - t0),
                 "prims": [[k, [round(float(x), 6) for x in p]] for k, p in prims]})
