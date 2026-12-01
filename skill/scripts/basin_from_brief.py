@@ -145,18 +145,38 @@ def prism_outline(frame, masks, tol_px=2.0):
         seg = ct[a_:b_ + 1] if b_ > a_ else np.vstack([ct[a_:], ct[:b_ + 1]])
         if len(seg) < 4:
             lines.append(None); continue
-        m_ = seg.mean(0); _, _, vt = np.linalg.svd(seg - m_); lines.append((m_, vt[0]))
-    if any(l is None for l in lines):
-        pass
-    else:
+        m_ = seg.mean(0); _, _, vt = np.linalg.svd(seg - m_); lines.append((m_, vt[0], len(seg)))
+    def corners(ls):
         pts = []
-        for i in range(len(lines)):
-            (p1, d1), (p2, d2) = lines[i - 1], lines[i]
+        for i in range(len(ls)):
+            (p1, d1, _), (p2, d2, _) = ls[i - 1], ls[i]
             A = np.array([d1, -d2]).T
             if abs(np.linalg.det(A)) < 1e-6:
-                pts.append(poly[i]); continue
+                return None
             tt = np.linalg.solve(A, p2 - p1); pts.append(p1 + tt[0] * d1)
-        poly = np.array(pts)
+        return np.array(pts)
+    if sum(l is not None for l in lines) < 3:
+        pass
+    else:
+        lines = [l for l in lines if l is not None]   # edges of under 4 contour points are corner steps
+        # a short edge between two long ones is usually pixel stepping at a corner of a rotated block,
+        # not a real chamfer: drop it when the corner it leaves stays within 2 px of the outline
+        # (practice tub 7: a 6-sided fit cut each corner and lost a pixel of front-view width each side)
+        while len(lines) > 3:
+            k = int(np.argmin([l[2] for l in lines]))
+            if lines[k][2] > max(6, 0.03 * len(ct)):
+                break
+            trial = lines[:k] + lines[k + 1:]
+            pts_ = corners(trial)
+            if pts_ is None:
+                break
+            q = pts_[k % len(trial)]
+            if np.sqrt(((ct - q) ** 2).sum(1)).min() > 2.0:
+                break
+            lines = trial
+        pts_ = corners(lines)
+        if pts_ is not None:
+            poly = pts_
     xy = np.stack([(poly[:, 1] + 0.5 - res / 2) * px + c[0], (res / 2 - poly[:, 0] - 0.5) * px + c[1]], 1)
     return xy, ztop
 

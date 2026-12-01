@@ -278,8 +278,11 @@ def base_part(occ, lo, vs, frame, top=False):
     x0, y0 = ij.min(0); x1, y1 = ij.max(0) + 1
     fillbox = sec.sum() / ((x1 - x0) * (y1 - y0))
     c = ij.mean(0); r = math.sqrt(sec.sum() / math.pi) * vs
-    rmax = np.sqrt(((ij - c) ** 2).sum(1)).max() * vs
-    if fillbox <= 0.9 and r < 0.8 * rmax:
+    dd = np.sqrt(((ij - c) ** 2).sum(1)) * vs; rmax = dd.max()
+    # a thin spike of hull left over from a part seen above the plate (an arm, the shade) raises rmax:
+    # still a round plate when nearly all of the section lies within the equal-area circle (practice lamp 4)
+    roundish = r >= 0.8 * rmax or (dd <= 1.05 * r).mean() >= 0.97
+    if fillbox <= 0.9 and not roundish:
         return None, k0          # neither a box nor a round plate
     z0 = lo[2] + (ka - 0.5) * vs; z1 = lo[2] + (kb - 0.5) * vs
     if fillbox > 0.9:

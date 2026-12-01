@@ -86,6 +86,89 @@ class Judge:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def greedy_boxes(M):
+    """Cover a voxel set exactly with few boxes (grow along x, then y, then z)."""
+    M = M.copy(); out = []
+    for (i, j, k) in np.argwhere(M):
+        if not M[i, j, k]:
+            continue
+        i2 = i
+        while i2 + 1 < M.shape[0] and M[i2 + 1, j, k]:
+            i2 += 1
+        j2 = j
+        while j2 + 1 < M.shape[1] and M[i:i2 + 1, j2 + 1, k].all():
+            j2 += 1
+        k2 = k
+        while k2 + 1 < M.shape[2] and M[i:i2 + 1, j:j2 + 1, k2 + 1].all():
+            k2 += 1
+        M[i:i2 + 1, j:j2 + 1, k:k2 + 1] = False
+        out.append((i, i2, j, j2, k, k2))
+    return out
+
+
+def hull_parts(boxes, frame, masks, big_share=0.05, max_share=0.02):
+    """Rebuild the small parts on the sides of the carcass (pulls, knobs) as the visual hull of the brief.
+
+    box_union fits a pull from the outlines with whole boxes, so a D-pull, whose gap between bar and face
+    shows in the side view, comes out as a knob or a bar through the carcass. The hull of the brief's
+    outlines, cut to the space beside the carcass, keeps that gap. Small boxes are clipped to the carcass.
+    Returns the new box list, or None when there is nothing beside the carcass."""
+    from scipy import ndimage
+    from hull_from_brief import carve
+    vol = [(b[1] - b[0]) * (b[3] - b[2]) * (b[5] - b[4]) for b in boxes]
+    # the carcass: the largest box, pushed out on each side to the outermost plane that boxes cover over at
+    # least 30% of that face (frame boards in front of a recessed door count, a pull does not)
+    C = list(boxes[int(np.argmax(vol))])
+    for ax in range(3):
+        o = [k for k in range(3) if k != ax]
+        face = (C[2 * o[0] + 1] - C[2 * o[0]]) * (C[2 * o[1] + 1] - C[2 * o[1]])
+        for side, sg in ((0, -1), (1, 1)):
+            planes = sorted({b[2 * ax + side] for b in boxes if sg * (b[2 * ax + side] - C[2 * ax + side]) > 0},
+                            key=lambda p: sg * p)
+            for p in reversed(planes):          # outermost first
+                cov = 0.0
+                for b in boxes:
+                    if sg * (b[2 * ax + side] - p) >= -1e-6:
+                        cov += np.prod([max(0.0, min(b[2 * k + 1], C[2 * k + 1]) - max(b[2 * k], C[2 * k])) for k in o])
+                if cov >= 0.3 * face:
+                    C[2 * ax + side] = p; break
+    inC = lambda b: all(b[2 * k] >= C[2 * k] - 1e-6 and b[2 * k + 1] <= C[2 * k + 1] + 1e-6 for k in range(3))
+    big = [b for b in boxes if inC(b)]
+    occ, lo, vs = carve(frame, masks, sub=2)
+    xs = [lo[i] + vs * np.arange(occ.shape[i]) for i in range(3)]
+    X, Y, Z = np.meshgrid(*xs, indexing="ij")
+    eps = 0.25 * vs
+    out_xy = (X < C[0] - eps) | (X > C[1] + eps) | (Y < C[2] - eps) | (Y > C[3] + eps)
+    beside = out_xy & (Z > C[4]) & (Z < C[5])          # beside the carcass only: legs and tops are left alone
+    P = occ & beside
+    lab, n = ndimage.label(P, np.ones((3, 3, 3)))
+    cvol = (C[1] - C[0]) * (C[3] - C[2]) * (C[5] - C[4])
+    keep = np.zeros_like(P)
+    for k in range(1, n + 1):
+        m = lab == k; nv = int(m.sum())
+        if nv >= 4 and nv * vs ** 3 <= max_share * cvol:
+            keep |= m
+    if not keep.any():
+        return None
+    new = [list(b) for b in big]
+    for b in boxes:
+        if inC(b):
+            continue
+        cb = [max(b[0], C[0]), min(b[1], C[1]), max(b[2], C[2]), min(b[3], C[3]), max(b[4], C[4]), min(b[5], C[5])]
+        if cb[1] > cb[0] and cb[3] > cb[2] and cb[5] > cb[4]:
+            new.append(cb)
+    for (i, i2, j, j2, k, k2) in greedy_boxes(keep):
+        bb = [xs[0][i] - vs / 2, xs[0][i2] + vs / 2, xs[1][j] - vs / 2, xs[1][j2] + vs / 2,
+              xs[2][k] - vs / 2, xs[2][k2] + vs / 2]
+        for ax in range(3):            # close the gap to the face the part stands on
+            if abs(bb[2 * ax + 1] - C[2 * ax]) <= vs:
+                bb[2 * ax + 1] = C[2 * ax] + 0.1 * vs
+            if abs(bb[2 * ax] - C[2 * ax + 1]) <= vs:
+                bb[2 * ax] = C[2 * ax + 1] - 0.1 * vs
+        new.append([float(x) for x in bb])
+    return new
+
+
 def inside_any(P, boxes, skip=-1):
     hit = np.zeros(len(P), bool)
     for i, b in enumerate(boxes):
@@ -155,12 +238,16 @@ def main():
                     help="grad compares shading edges, for parts in more than one colour")
     ap.add_argument("--margin", type=float, default=0.03, help="keep a recess only if it lowers the cost by this share")
     ap.add_argument("--max-rim", type=float, default=0.08)
+    ap.add_argument("--no-merge", action="store_true", help="keep box_union's boxes as they are (default: merge boxes split at a 1 px step)")
     ap.add_argument("--free-hidden", action="store_true",
                     help="search rims whose inner wall the iso view cannot see (default: tie each to its visible partner)")
     ap.add_argument("--time", type=float, default=1800)
     ap.add_argument("--trim-small", type=float, default=0.0,
                     help="first shorten small boxes (volume under this share of the largest) along their long axes by "
                          "shading: a pull or knob seen only head-on by its view's outline comes out as a full-width bar")
+    ap.add_argument("--hull-parts", action="store_true",
+                    help="last, rebuild small parts beside the carcass (pulls, knobs) as the visual hull of the brief, "
+                         "kept if the four views' cost drops: a D-pull's gap shows in the side view")
     a = ap.parse_args()
     t_start = time.time()
     ref = sample_dirs(a.id)["ref"]
@@ -171,6 +258,40 @@ def main():
     to_cam = -np.asarray(basis(*VIEWS["iso"])[0], float)
     cur = J(boxes)
     log = {"base_cost": round(cur, 1), "px": round(px, 5), "faces": [], "trims": []}
+    # box_union often splits one panel at a 1 px step into overlapping boxes; a recess (a framed door) can then
+    # span no single box. Drop boxes held inside another and merge boxes that share two extents, if the cost holds.
+    def merged(bs, tol):
+        bs = [list(b) for b in bs]; changed = True
+        while changed:
+            changed = False
+            for i in range(len(bs)):
+                for j in range(len(bs)):
+                    if i == j:
+                        continue
+                    A, B = bs[i], bs[j]
+                    if all(B[2 * k] >= A[2 * k] - tol and B[2 * k + 1] <= A[2 * k + 1] + tol for k in range(3)):
+                        del bs[j]; changed = True; break
+                    for ax in range(3):
+                        oth = [k for k in range(3) if k != ax]
+                        if all(abs(A[2 * k] - B[2 * k]) <= tol and abs(A[2 * k + 1] - B[2 * k + 1]) <= tol for k in oth) \
+                                and A[2 * ax] <= B[2 * ax + 1] + tol and B[2 * ax] <= A[2 * ax + 1] + tol:
+                            nb = [0.0] * 6
+                            for k in oth:
+                                nb[2 * k], nb[2 * k + 1] = min(A[2 * k], B[2 * k]), max(A[2 * k + 1], B[2 * k + 1])
+                            nb[2 * ax], nb[2 * ax + 1] = min(A[2 * ax], B[2 * ax]), max(A[2 * ax + 1], B[2 * ax + 1])
+                            bs[i] = nb; del bs[j]; changed = True; break
+                    if changed:
+                        break
+                if changed:
+                    break
+        return bs
+    if not a.no_merge:
+        mb = merged(boxes, 1.01 * px)
+        if len(mb) < len(boxes):
+            mc = J(mb)
+            log["merge"] = {"from": len(boxes), "to": len(mb), "cost": round(mc, 1), "kept": mc <= cur * 1.002}
+            if mc <= cur * 1.002:
+                boxes, cur = mb, mc
     if a.trim_small > 0:
         vol = [(b[1] - b[0]) * (b[3] - b[2]) * (b[5] - b[4]) for b in boxes]
         for i, b in enumerate(boxes):
@@ -233,7 +354,7 @@ def main():
         ent = {"box": i, "axis": ax, "sign": sg, "tied": tie}
         best, best_c = None, 1e18
         for d in (0.004, 0.006, 0.008, 0.012, 0.016, 0.024):
-            for r in (2 * px, 4 * px):
+            for r in (2 * px, 4 * px, 8 * px, 12 * px):   # framed doors have borders up to ~10 px
                 q = {"d": d, "wl": r, "wr": r, "wt": r, "wb": r}
                 c = cost(q)
                 if c < best_c:
@@ -258,6 +379,16 @@ def main():
             ent["kept"] = False
         log["faces"].append(ent)
         print(json.dumps(ent), flush=True)
+    if a.hull_parts:
+        J4 = Judge(ref, ["front", "right", "top", "iso"], a.cost)
+        hb = hull_parts(boxes, frame, J4.masks)
+        if hb is not None:
+            c0, c1 = J4(boxes), J4(hb)
+            log["hull_parts"] = {"boxes": len(hb) - len(boxes), "cost4_before": round(c0, 1), "cost4": round(c1, 1),
+                                 "kept": c1 < c0}
+            print(json.dumps(log["hull_parts"]), flush=True)
+            if c1 < c0:
+                boxes = hb; cur = J(boxes)
     log.update({"final_cost": round(cur, 1), "renders": J.n, "secs": round(time.time() - t_start),
                 "box_list": [[round(x, 5) for x in b] for b in boxes]})
     write_program(boxes, a.out)

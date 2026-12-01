@@ -117,6 +117,9 @@ def main():
     ap.add_argument("--refine-prims", action="store_true",
                     help="after the shade, nudge the base disc (radius, height, centre) and each rod's radius, and drop "
                          "any rod the renders say is junk")
+    ap.add_argument("--rod-ends", action="store_true",
+                    help="with --refine-prims: also try each near-vertical rod stood upright, then nudge every rod end "
+                         "by a pixel along x, y and z (a post fitted with a slight lean)")
     a = ap.parse_args()
     t0 = time.time()
     ref = sample_dirs(a.id)["ref"]
@@ -216,7 +219,8 @@ def main():
                         best, bc, moved = qq, cc, True
                         break
         steps = {k: v / 2 for k, v in steps.items()}
-    nref = {"disc": 0, "rod_r": 0, "rod_drop": 0}
+    nref = {"disc": 0, "rod_r": 0, "rod_drop": 0, "upright": 0, "rod_end": 0}
+    fr_ = json.load(open(os.path.join(ref, "frame.json"))); px_ = fr_["view_width"] / fr_.get("res_px", 256)
     others = [(k, list(map(float, p))) for i, (k, p) in enumerate(prims) if i != ci]
     alive = [True] * len(others)
     for j in dropped:
@@ -240,6 +244,22 @@ def main():
                             if not moved:
                                 break
                 elif k == "rod":
+                    if a.rod_ends and rnd == 0:
+                        e0, e1 = np.array(p[0:3]), np.array(p[3:6]); dv = e1 - e0; ln = float(np.linalg.norm(dv))
+                        if ln > 6 * px_ and abs(dv[2]) > math.cos(math.radians(10)) * ln:
+                            lo_e = 0 if p[2] <= p[5] else 3
+                            for xy in (p[lo_e:lo_e + 2], [(p[0] + p[3]) / 2, (p[1] + p[4]) / 2]):
+                                old = list(p); p[0], p[1] = xy[0], xy[1]; p[3], p[4] = xy[0], xy[1]; rebuild(); cc = cost(best)
+                                if cc < bc:
+                                    bc = cc; nref["upright"] += 1; break
+                                p[:] = old
+                        if ln > 6 * px_:
+                            for idx in range(6):
+                                for sg in (-1, 1):
+                                    old = p[idx]; p[idx] = old + sg * px_; rebuild(); cc = cost(best)
+                                    if cc < bc:
+                                        bc = cc; nref["rod_end"] += 1; break
+                                    p[idx] = old
                     alive[j] = False; rebuild(); cc = cost(best)
                     if cc < bc:
                         bc = cc; nref["rod_drop"] += 1; continue
