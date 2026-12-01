@@ -455,6 +455,64 @@ def radial_legs(J, prims, n, vs, t_end):
     return build(q), {"n": n, "foot_r": round(q[0], 4), "top_r": round(q[1], 4), "phase": round(q[2], 4), "r": round(q[3], 5), "shift": [round(q[4], 5), round(q[5], 5)], "cost": cur}
 
 
+def radial_rungs(J, prims, vs, t_end):
+    """Stools with stretchers: replace the sideways rods by rings of straight rungs joining neighbouring legs at
+    one height per ring, and fit each ring's height and one shared rung radius (a free-rod fit leaves rungs
+    missing, crooked or at the wrong height)."""
+    rods = [p for k, p in prims if k == "rod"]
+    if len(rods) < 4:
+        return prims, None
+    zlo = min(min(r[2], r[5]) for r in rods); zhi = max(max(r[2], r[5]) for r in rods)
+    def ends(r):
+        a, b = np.array(r[0:3]), np.array(r[3:6])
+        return (a, b) if a[2] < b[2] else (b, a)
+    legs = [r for r in rods if abs(r[5] - r[2]) > 0.5 * (zhi - zlo)]
+    side = [r for r in rods if abs(r[5] - r[2]) < 0.5 * math.dist(r[0:3], r[3:6])]
+    if len(legs) < 3 or not side:
+        return prims, {"rungs": "no legs or no stretchers"}
+    cx = float(np.mean([ends(r)[0][0] for r in legs])); cy = float(np.mean([ends(r)[0][1] for r in legs]))
+    legs.sort(key=lambda r: math.atan2(ends(r)[0][1] - cy, ends(r)[0][0] - cx))
+    zs = sorted(0.5 * (r[2] + r[5]) for r in side)
+    gaps = np.diff(zs) if len(zs) > 1 else np.array([0.0])
+    levels = [float(np.median(zs))]
+    if len(zs) > 1 and gaps.max() > 6 * vs:
+        k = int(np.argmax(gaps)) + 1
+        levels = [float(np.median(g)) for g in (zs[:k], zs[k:]) if len(g) >= 2]   # a lone sideways rod is no ring
+        if not levels:
+            levels = [float(np.median(zs))]
+    rr = float(np.median([r[6] for r in side]))
+    keep = [[k, p] for k, p in prims if k != "rod" or not any(p is r for r in side)]
+    def at(r, z):
+        a, b = ends(r); t = (z - a[2]) / max(b[2] - a[2], 1e-9)
+        return a + (b - a) * t
+    def build(q):
+        out = list(keep); n = len(legs)
+        for z in q[:-1]:
+            for i in range(n):
+                p0, p1 = at(legs[i], z), at(legs[(i + 1) % n], z)
+                out.append(["rod", [*map(float, p0), *map(float, p1), q[-1]]])
+        return out
+    q = levels + [rr]; cur = J.cost(build(q)); c_free = J.cost(prims)
+    steps = [2 * J.px] * len(levels) + [0.5 * J.px]
+    for _ in range(6):
+        for i in range(len(q)):
+            for sgn in (1, -1):
+                while time.time() < t_end:
+                    qq = list(q); qq[i] += sgn * steps[i]
+                    if qq[-1] <= 0.25 * J.px:
+                        break
+                    c = J.cost(build(qq))
+                    if c < cur:
+                        q, cur = qq, c
+                    else:
+                        break
+        steps = [s_ / 2 for s_ in steps]
+    note = {"levels": [round(z, 4) for z in q[:-1]], "r": round(q[-1], 5), "cost": cur, "cost_free_rods": c_free}
+    if cur >= c_free:
+        note["kept"] = "free rods"; return prims, note
+    return build(q), note
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
@@ -476,6 +534,9 @@ def main():
     ap.add_argument("--legs", action="store_true",
                     help="tidy legs before the search: rods standing on the floor run up to the plate above them, "
                          "short rods lying along a leg are merged into it, thin slivers are dropped, legs share one radius")
+    ap.add_argument("--radial-rungs", action="store_true",
+                    help="after the legs: replace sideways rods by rings of rungs between neighbouring legs, fitting "
+                         "each ring's height and one rung radius (stools with stretchers)")
     ap.add_argument("--radial-legs", type=int, default=0,
                     help="N legs set evenly round the plate's axis (stools): replace every rod by N equal legs "
                          "and fit foot radius, top radius, phase and thickness only, then stop")
@@ -525,6 +586,10 @@ def main():
         prims, legs_note = tidy_legs(prims, vs)
     if a.radial_legs:
         prims, legs_note = radial_legs(J, prims, a.radial_legs, vs, t0 + a.time)
+        a.sweeps = 0; a.add = 0
+    if a.radial_rungs:
+        prims, rung_note = radial_rungs(J, prims, vs, t0 + a.time)
+        legs_note = {"legs": legs_note, "rungs": rung_note}
         a.sweeps = 0; a.add = 0
     c0, per0 = J.cost(prims, True); cur = c0
     log = {"init": [p[0] for p in prims], "cost_init": c0, "per_init": per0, "moves": 0, "legs": legs_note}

@@ -187,6 +187,11 @@ def outer_profile(frame, masks, cx, cy, px, res, tol):
     z = np.array(zs); r = np.array(rs)
     o = np.argsort(z); z, r = z[o], r[o]
     out = piecewise_linear(z, r, max(tol, 0.05) * px)
+    one = piecewise_linear(z, r, max(tol, 1.0) * px)
+    if len(one) <= 2 and len(out) > 2:
+        # the whole side fits one straight taper within a pixel: extra knots only follow row quantisation and
+        # show as terraces (practice cup: front depth .957 with ridges, .971 straight)
+        out = one
     z0, z1 = frame["bbox_min"][2], frame["bbox_max"][2]
     return np.array([(out[0][0], z0)] + [p for p in out if z0 < p[1] < z1] + [(out[-1][0], z1)])
 
@@ -464,12 +469,13 @@ def arc_handle(hp):
     return q
 
 
-def tube_mesh(cx, cy, hp, seg=24, k_hw=1.0, k_t=1.0, dphi=0.0, dtc=0.0, k_r=1.0):
+def tube_mesh(cx, cy, hp, seg=24, k_hw=1.0, k_t=1.0, dphi=0.0, dtc=0.0, k_r=1.0, k_z=1.0, dz=0.0):
     """Sweep an elliptic section along a handle's centre line (R2, Z2) in the vertical plane at azimuth phi, offset
     tc sideways; k_* scale the in-plane half width, the out-of-plane half thickness and the reach beyond the body."""
     phi = hp["phi"] + dphi; d = np.array([math.cos(phi), math.sin(phi)]); nrm = np.array([-d[1], d[0], 0.0])
     R2 = np.asarray(hp["R2"]); r0 = float(R2.min()); R2 = r0 + (R2 - r0) * k_r
-    Z2 = np.asarray(hp["Z2"]); hw = np.asarray(hp["hw"]) * k_hw; half_t = hp["half_t"] * k_t; tc = hp["tc"] + dtc
+    Z2 = np.asarray(hp["Z2"]); zm = float(Z2.mean()); Z2 = zm + dz + (Z2 - zm) * k_z
+    hw = np.asarray(hp["hw"]) * k_hw; half_t = hp["half_t"] * k_t; tc = hp["tc"] + dtc
     W = np.stack([cx + R2 * d[0] + tc * nrm[0], cy + R2 * d[1] + tc * nrm[1], Z2], 1)
     verts, tris = [], []
     n = len(W)
@@ -744,8 +750,8 @@ def main():
     if hp is not None and not a.no_handle_refine:
         # the handle read from the silhouettes is right in outline but its tube section and reach are rough:
         # refine section, reach, azimuth and side offset together against all four views
-        prm = {"k_hw": 1.0, "k_t": 1.0, "k_r": 1.0, "dphi": 0.0, "dtc": 0.0}
-        steps = {"k_hw": 0.15, "k_t": 0.15, "k_r": 0.04, "dphi": 0.03, "dtc": px}
+        prm = {"k_hw": 1.0, "k_t": 1.0, "k_r": 1.0, "dphi": 0.0, "dtc": 0.0, "k_z": 1.0, "dz": 0.0}
+        steps = {"k_hw": 0.15, "k_t": 0.15, "k_r": 0.04, "dphi": 0.03, "dtc": px, "k_z": 0.06, "dz": px}
         def hcost(q):
             v, f = tube_mesh(cx, cy, hp, 24, **q)
             tmp = tempfile.mktemp(suffix=".py")
@@ -775,7 +781,9 @@ def main():
                     for k in prm:
                         for sg in (-1, 1):
                             q = dict(prm); q[k] += sg * st[k]
-                            if q["k_hw"] <= 0.2 or q["k_t"] <= 0.2:
+                            # a handle pulled into the body or squashed flat is never the answer, however the
+                            # region cost scores it (practice cup: reach 0.56 left a detached stub)
+                            if q["k_hw"] <= 0.2 or q["k_t"] <= 0.2 or q["k_r"] < 0.8 or q["k_z"] < 0.6:
                                 continue
                             cc = hcost(q)
                             if cc < bc:
