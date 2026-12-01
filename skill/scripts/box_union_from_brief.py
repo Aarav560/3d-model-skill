@@ -174,6 +174,46 @@ def union_mesh(boxes):
     return V, F
 
 
+def seed_bands(frame, masks, min_rows=3, max_bands=8):
+    """Stacked boxes read off the straight views: group the rows where the front view's x extent and the
+    right view's y extent stay the same; runs shorter than min_rows (handles, lips) take the extents of the
+    run before them. For case furniture whose top, carcass and plinth differ by only a few pixels, which
+    the voxel decomposition merges. Returns world boxes, or None when the rows do not stack into few bands."""
+    res = masks["front_mask"].shape[0]; px = frame["view_width"] / res
+    cx, cy, cz = frame["center"]
+    F, R = masks["front_mask"], masks["right_mask"]
+    rows = [r for r in range(res) if F[r].any() and R[r].any()]
+    if not rows:
+        return None
+    ext = {}
+    for r in rows:
+        fx = np.nonzero(F[r])[0]; ry = np.nonzero(R[r])[0]
+        ext[r] = (int(fx.min()), int(fx.max()), int(ry.min()), int(ry.max()))
+    def runs(e):
+        out = []
+        for r in rows:
+            if out and e[r] == out[-1][2] and r == out[-1][1] + 1:
+                out[-1][1] = r
+            else:
+                out.append([r, r, e[r]])
+        return out
+    rs = runs(ext)
+    for k, (r0, r1, e) in enumerate(rs):
+        if r1 - r0 + 1 < min_rows:
+            nb = rs[k - 1][2] if k > 0 else (rs[k + 1][2] if k + 1 < len(rs) else e)
+            for r in range(r0, r1 + 1):
+                ext[r] = nb
+    rs = runs(ext)
+    if len(rs) > max_bands:
+        return None
+    boxes = []
+    for r0, r1, (c0, c1, d0, d1) in rs:
+        boxes.append([cx + (c0 - res / 2) * px, cx + (c1 + 1 - res / 2) * px,
+                      cy + (d0 - res / 2) * px, cy + (d1 + 1 - res / 2) * px,
+                      cz - (r1 + 1 - res / 2) * px, cz - (r0 - res / 2) * px])
+    return boxes
+
+
 def apron_prior(boxes, t, frame):
     """Replace each block that hangs under a wider top (footprint inside the top's, touching its underside,
     clear of the floor) by four boards of thickness t on its outline. The outline is made symmetric about
@@ -219,6 +259,9 @@ def main():
                     help="board thickness: turn a solid block hung under a wider top into a ring of boards "
                          "(no view sees under a table top, so the hull fills it; real aprons are hollow), "
                          "mirrored about the legs' centre so the hidden sides match the seen ones")
+    ap.add_argument("--seed-bands", action="store_true",
+                    help="start from boxes stacked by the rows where the front and right outlines keep their width "
+                         "(case furniture: top, carcass and plinth a few pixels apart), plus boxes for what they miss")
     ap.add_argument("--init", default="", help="start from the box_list of an earlier log instead of a fresh decomposition")
     a = ap.parse_args()
     t0 = time.time()
@@ -232,8 +275,22 @@ def main():
     if a.init:
         boxes = [list(b) for b in json.load(open(a.init))["box_list"]]
     else:
-        ib = decompose(occ, a.fill, a.leftover, a.max_boxes)
-        boxes = [[lo[ax] + (b[2 * ax + s] - 0.5) * vs for ax in range(3) for s in (0, 1)] for b in ib]
+        boxes = seed_bands(frame, masks) if a.seed_bands else None
+        if boxes:
+            # what the bands miss (handles, knobs) gets ordinary boxes
+            P = np.argwhere(occ) * vs + lo
+            inb = np.zeros(len(P), bool)
+            for b in boxes:
+                inb |= ((P[:, 0] >= b[0]) & (P[:, 0] <= b[1]) & (P[:, 1] >= b[2]) & (P[:, 1] <= b[3])
+                        & (P[:, 2] >= b[4]) & (P[:, 2] <= b[5]))
+            rest = np.zeros_like(occ); rest[tuple(np.argwhere(occ)[~inb].T)] = True
+            rest = ndimage.binary_opening(rest)
+            if rest.sum() > 27:
+                ib = decompose(rest, a.fill, 0.05, max(1, a.max_boxes - len(boxes)))
+                boxes += [[lo[ax] + (b[2 * ax + s] - 0.5) * vs for ax in range(3) for s in (0, 1)] for b in ib]
+        else:
+            ib = decompose(occ, a.fill, a.leftover, a.max_boxes)
+            boxes = [[lo[ax] + (b[2 * ax + s] - 0.5) * vs for ax in range(3) for s in (0, 1)] for b in ib]
     J = Judge(frame, masks, ref, a.views.split(","))
     c0, per0 = J.cost(boxes, True)
     cur = c0; log = {"boxes_init": len(boxes), "cost_init": c0, "per_init": per0, "moves": 0}
