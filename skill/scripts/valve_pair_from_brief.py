@@ -29,19 +29,19 @@ from hull_from_brief import PROGRAM, VIEWS, basis  # noqa: E402
 
 _g = [(i / 7, j / 7) for i in range(8) for j in range(8 - i)]
 W_SPLAT = np.array([[u, v, 1 - u - v] for u, v in _g])    # 36 barycentric samples per triangle
-NAMES = ["cx", "cy", "yaw", "a", "b", "c", "k", "t", "s", "theta", "hz", "ux", "uy", "ribs", "amp"]
+NAMES = ["cx", "cy", "yaw", "a", "b", "c", "k", "t", "s", "theta", "hz", "ux", "uy", "ribs", "amp", "phase", "nseg", "fphase"]
 
 
-def cap(a, b, c, k, t, nr=40, nf=96, ux=0.0, uy=0.0, ribs=0, amp=0.0):
+def cap(a, b, c, k, t, nr=40, nf=96, ux=0.0, uy=0.0, ribs=0, amp=0.0, phase=0.0, fphase=0.0):
     """Thin elliptical cap, concave up, rim at z=0, deepest point (apex) at (ux a, uy b).
     Returns verts, faces (closed shell)."""
     r = np.linspace(0, 1, nr)
-    f = np.linspace(0, 2 * np.pi, nf, endpoint=False)
+    f = np.linspace(0, 2 * np.pi, nf, endpoint=False) + fphase   # nf may be coarse: flat facets
     R, F = np.meshgrid(r, f, indexing="ij")
     x = a * (ux * (1 - R) + R * np.cos(F)); y = b * (uy * (1 - R) + R * np.sin(F))
     zi = -c * np.clip(1 - R * R, 0, None) ** k
-    if ribs and amp:                                   # radial corrugation, zero at the apex
-        zi = zi - amp * R * (0.5 + 0.5 * np.cos(ribs * F))
+    if ribs and amp:                                   # radial ribs: relative dome height, zero at apex and rim
+        zi = zi * (1 + amp * R * np.cos(ribs * F + phase))
     inner = np.stack([x, y, zi], -1).reshape(-1, 3)
     outer = np.stack([x, y, zi - t], -1).reshape(-1, 3)
     V = np.concatenate([inner, outer])
@@ -67,10 +67,14 @@ def place(p, nr=40, nf=96):
     cx, cy, yaw, a, b, c, k, t, s, th, hz = p[:11]
     ux, uy = (p[11], p[12]) if len(p) > 11 else (0.0, 0.0)
     ribs, amp = (int(round(p[13])), p[14]) if len(p) > 14 else (0, 0.0)
+    phase = p[15] if len(p) > 15 else 0.0
+    nseg, fph = (int(round(p[16])), p[17]) if len(p) > 17 else (0, 0.0)
     if ribs:
         nf = max(nf, 8 * ribs)
-    Vb, Fb = cap(a, b, c, k, t, nr, nf, ux, uy, ribs, amp)
-    Vt, Ft = cap(a * s, b * s, c * s, k, t, nr, nf, ux, uy, ribs, amp)
+    if nseg >= 3:                                     # match a coarse source mesh: one facet per segment
+        nf = nseg
+    Vb, Fb = cap(a, b, c, k, t, nr, nf, ux, uy, ribs, amp, phase, fph)
+    Vt, Ft = cap(a * s, b * s, c * s, k, t, nr, nf, ux, uy, ribs, amp, phase, fph)
     Vt = Vt * np.array([1, 1, -1.0])                  # dome convex up, opening down
     Ft = Ft[:, ::-1]
     hx = a                                           # hinge at +x end (yaw covers the other end)
@@ -154,7 +158,7 @@ def main():
         full = fit.cost
         fit.cost = lambda q: full(np.insert(q, 7, a.fix_t))
     best = None
-    p0s = [(list(json.load(open(a.init))["params"].values()) + [0.0, 0.0, 0.0, 0.0])[:len(NAMES)]] if a.init else starts(frame, masks, a.starts)
+    p0s = [(list(json.load(open(a.init))["params"].values()) + [0.0] * 7)[:len(NAMES)]] if a.init else starts(frame, masks, a.starts)
     for p0 in p0s:
         if a.fix_t is not None:
             p0 = list(p0); del p0[7]
