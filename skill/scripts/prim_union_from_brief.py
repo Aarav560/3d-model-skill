@@ -414,7 +414,9 @@ def radial_legs(J, prims, n, vs, t_end):
     rt = float(np.median([math.hypot(*(a + (b - a) * (ztop - a[2]) / max(b[2] - a[2], 1e-6) - [cx, cy, 0])[:2]) for a, b in lt]))
     ph = float(math.atan2(feet[0][1] - cy, feet[0][0] - cx))
     rr = float(np.median([r[6] for r in legs]))
-    others = [[kk, pp] for kk, pp in prims if kk != "rod"]
+    # keep everything that is not a leg: plates, and rods off the floor (stretchers, rings, braces)
+    leg_ids = {id(r) for r in legs}
+    others = [[kk, pp] for kk, pp in prims if kk != "rod" or id(pp) not in leg_ids]
     def build(q):
         rf_, rt_, ph_, r_, dx, dy = q
         out = list(others)
