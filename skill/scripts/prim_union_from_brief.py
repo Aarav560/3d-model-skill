@@ -390,6 +390,58 @@ def tidy_legs(prims, vs):
     return out, {"legs": len(out_legs), "radius": round(rmed, 5), "kept_rods": len(keep)}
 
 
+def radial_legs(J, prims, n, vs, t_end):
+    """Replace rods by n legs evenly spaced round the plate centre; fit (foot radius, top radius, phase,
+    leg radius) by coordinate search on the judge."""
+    plates = [(k, p) for k, p in prims if k in ("disc", "box")]
+    rods = [p for k, p in prims if k == "rod"]
+    if not plates or len(rods) < 2:
+        return prims, None
+    k, P = max(plates, key=lambda kp: kp[1][3] if kp[0] == "disc" else kp[1][5])
+    if k == "disc":
+        cx, cy, ztop = P[0], P[1], P[2]
+    else:
+        cx, cy, ztop = 0.5 * (P[0] + P[1]), 0.5 * (P[2] + P[3]), P[4]
+    zf = min(min(r[2], r[5]) for r in rods)
+    legs = [r for r in rods if min(r[2], r[5]) < zf + 3 * vs]
+    def ends(r):
+        a, b = np.array(r[0:3]), np.array(r[3:6])
+        return (a, b) if a[2] < b[2] else (b, a)
+    feet = [ends(r)[0] for r in legs]; tops = [ends(r)[1] for r in legs]
+    rf = float(np.median([math.hypot(f[0] - cx, f[1] - cy) for f in feet]))
+    lt = [ends(r) for r in legs]
+    # radius where each leg meets the plate (extrapolate along the leg)
+    rt = float(np.median([math.hypot(*(a + (b - a) * (ztop - a[2]) / max(b[2] - a[2], 1e-6) - [cx, cy, 0])[:2]) for a, b in lt]))
+    ph = float(math.atan2(feet[0][1] - cy, feet[0][0] - cx))
+    rr = float(np.median([r[6] for r in legs]))
+    others = [[kk, pp] for kk, pp in prims if kk != "rod"]
+    def build(q):
+        rf_, rt_, ph_, r_, dx, dy = q
+        out = list(others)
+        for i in range(n):
+            t = ph_ + 2 * math.pi * i / n
+            out.append(["rod", [cx + dx + rf_ * math.cos(t), cy + dy + rf_ * math.sin(t), zf,
+                                cx + dx + rt_ * math.cos(t), cy + dy + rt_ * math.sin(t), ztop, r_]])
+        return out
+    # thin legs: a 0.4 px shift flips a whole pixel column along the leg, so the centre is searched too
+    q = [rf, rt, ph, rr, 0.0, 0.0]; cur = J.cost(build(q))
+    steps = [2 * J.px, 2 * J.px, 0.02, 0.5 * J.px, J.px, J.px]
+    for _ in range(8):
+        for i in range(6):
+            for sgn in (1, -1):
+                while time.time() < t_end:
+                    qq = list(q); qq[i] += sgn * steps[i]
+                    if qq[3] <= 0.25 * J.px or qq[0] <= 0 or qq[1] < 0:
+                        break
+                    c = J.cost(build(qq))
+                    if c < cur:
+                        q, cur = qq, c
+                    else:
+                        break
+        steps = [s_ / 2 for s_ in steps]
+    return build(q), {"n": n, "foot_r": round(q[0], 4), "top_r": round(q[1], 4), "phase": round(q[2], 4), "r": round(q[3], 5), "shift": [round(q[4], 5), round(q[5], 5)], "cost": cur}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
@@ -408,6 +460,9 @@ def main():
     ap.add_argument("--legs", action="store_true",
                     help="tidy legs before the search: rods standing on the floor run up to the plate above them, "
                          "short rods lying along a leg are merged into it, thin slivers are dropped, legs share one radius")
+    ap.add_argument("--radial-legs", type=int, default=0,
+                    help="N legs set evenly round the plate's axis (stools): replace every rod by N equal legs "
+                         "and fit foot radius, top radius, phase and thickness only, then stop")
     ap.add_argument("--add", type=int, default=1, help="add rods for uncovered hull parts that fill missed outline pixels")
     a = ap.parse_args()
     t0 = time.time()
@@ -452,6 +507,9 @@ def main():
     legs_note = None
     if a.legs:
         prims, legs_note = tidy_legs(prims, vs)
+    if a.radial_legs:
+        prims, legs_note = radial_legs(J, prims, a.radial_legs, vs, t0 + a.time)
+        a.sweeps = 0; a.add = 0
     c0, per0 = J.cost(prims, True); cur = c0
     log = {"init": [p[0] for p in prims], "cost_init": c0, "per_init": per0, "moves": 0, "legs": legs_note}
     print(json.dumps({"init_prims": len(prims), "cost": c0, "secs": round(time.time() - t0)}), flush=True)
