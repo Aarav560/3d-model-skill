@@ -404,19 +404,30 @@ def radial_legs(J, prims, n, vs, t_end):
         cx, cy, ztop = 0.5 * (P[0] + P[1]), 0.5 * (P[2] + P[3]), P[4]
     zf = min(min(r[2], r[5]) for r in rods)
     legs = [r for r in rods if min(r[2], r[5]) < zf + 3 * vs]
+    # estimate from legs that reach most of the way up; short floor pieces are fragments of a leg
+    long_ = [r for r in legs if max(r[2], r[5]) - zf > 0.5 * (ztop - zf)]
+    est = long_ if len(long_) >= 2 else legs
     def ends(r):
         a, b = np.array(r[0:3]), np.array(r[3:6])
         return (a, b) if a[2] < b[2] else (b, a)
-    feet = [ends(r)[0] for r in legs]; tops = [ends(r)[1] for r in legs]
+    rad0 = float(np.median([math.hypot(ends(r)[0][0] - cx, ends(r)[0][1] - cy) for r in est]))
+    # drop posts and fragments whose foot is far from the ring of feet (a centre post, a stray piece)
+    est = [r for r in est if abs(math.hypot(ends(r)[0][0] - cx, ends(r)[0][1] - cy) - rad0) < 0.3 * rad0] or est
+    feet = [ends(r)[0] for r in est]; tops = [ends(r)[1] for r in est]
     rf = float(np.median([math.hypot(f[0] - cx, f[1] - cy) for f in feet]))
-    lt = [ends(r) for r in legs]
+    lt = [ends(r) for r in est]
     # radius where each leg meets the plate (extrapolate along the leg)
     rt = float(np.median([math.hypot(*(a + (b - a) * (ztop - a[2]) / max(b[2] - a[2], 1e-6) - [cx, cy, 0])[:2]) for a, b in lt]))
-    ph = float(math.atan2(feet[0][1] - cy, feet[0][0] - cx))
-    rr = float(np.median([r[6] for r in legs]))
-    # keep everything that is not a leg: plates, and rods off the floor (stretchers, rings, braces)
+    # phase: n-fold circular mean of the feet's angles, not the first foot's (a stray first rod sets it wrong)
+    th = [math.atan2(f[1] - cy, f[0] - cx) for f in feet]
+    ph = float(math.atan2(sum(math.sin(n * t) for t in th), sum(math.cos(n * t) for t in th)) / n)
+    rr = float(np.median([r[6] for r in est]))
+    # keep plates and the rods that run mostly sideways off the floor (stretchers, rings, braces);
+    # steep rods off the floor are pieces of a leg, which the new legs replace
     leg_ids = {id(r) for r in legs}
-    others = [[kk, pp] for kk, pp in prims if kk != "rod" or id(pp) not in leg_ids]
+    def sideways(r):
+        return abs(r[5] - r[2]) < 0.5 * math.dist(r[0:3], r[3:6])
+    others = [[kk, pp] for kk, pp in prims if kk != "rod" or (id(pp) not in leg_ids and sideways(pp))]
     def build(q):
         rf_, rt_, ph_, r_, dx, dy = q
         out = list(others)
