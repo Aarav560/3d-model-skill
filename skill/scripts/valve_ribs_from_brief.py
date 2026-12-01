@@ -6,11 +6,14 @@ scorer uses and judges them on outline IoU plus mean |gray difference| inside th
 (brief images only, never ground truth):
 
 1. grid the rib count (--counts) and phase at a fixed relative height (--amps);
-2. keep the best count and refine amp, phase and the cap shape (c, k, hz, theta, s) by Nelder-Mead.
+2. grid the inside cavity depth ci (--cavity): real shells are often thick at the apex, so the
+   cavity is shallower than the outside; the outline cannot see this, but views into the open
+   clam can (on practice clams this moved side-view depth from .61 to .97);
+3. keep the best and refine amp, phase, ci and the cap shape (c, k, hz, theta, s) by Nelder-Mead.
 
 The rib count matters exactly: one rib off is worse than no ribs, so grid every integer.
 
-    python valve_ribs_from_brief.py --id ID --init fit.json --out attempt.py [--counts 12-40]
+    python valve_ribs_from_brief.py --id ID --init fit.json --out attempt.py [--counts 2-40]
 """
 from __future__ import annotations
 
@@ -49,13 +52,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--init", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--counts", default="12-40"); ap.add_argument("--amps", default="0.03,0.06")
+    ap.add_argument("--counts", default="2-40"); ap.add_argument("--amps", default="0.03,0.06")
     ap.add_argument("--phases", type=int, default=8); ap.add_argument("--w-shade", type=float, default=1.0)
-    ap.add_argument("--refine", default="amp,phase,c,k,hz,theta,s"); ap.add_argument("--maxfev", type=int, default=140)
+    ap.add_argument("--cavity", default="1,0.9,0.8,0.7")
+    ap.add_argument("--refine", default="amp,phase,ci,c,k,hz,theta,s"); ap.add_argument("--maxfev", type=int, default=140)
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]; R = np.load(ref + "/masks.npz"); G = {v: gray(ref, v) for v in VS}
     p0 = json.load(open(a.init))["params"]
     p0 = {k: float(p0.get(k, 0.0)) for k in M.NAMES}
+    if p0["ci"] <= 0: p0["ci"] = 1.0
 
     def cost(p):
         f = tempfile.mktemp(suffix=".py"); cap = tempfile.mkdtemp()
@@ -81,22 +86,24 @@ def main():
     grid.sort(); c0, n, am, ph = grid[0]
     log = {"no_ribs": round(base, 4), "grid_best": {"ribs": n, "amp": am, "phase": round(ph, 3), "cost": round(c0, 4)},
            "runner_up_counts": sorted({g[1] for g in grid[:12]})}
-    if c0 >= base:                                   # ribs do not help: keep the smooth valves
-        best = {**p0, "ribs": 0, "amp": 0.0}; log["kept"] = "no ribs"
-    else:
-        start = {**p0, "ribs": n, "amp": am, "phase": ph}; keys = a.refine.split(",")
-        x0 = np.array([start[k] for k in keys])
-        st = np.array([0.3 if k == "phase" else 0.02 if k in ("theta", "yaw") else 0.03 * abs(x0[i]) + 1e-3
-                       for i, k in enumerate(keys)])
-        best_c = [c0, start]
+    start = {**p0, "ribs": n, "amp": am, "phase": ph} if c0 < base else {**p0, "ribs": 0, "amp": 0.0}
+    if c0 >= base: log["kept"] = "no ribs"; c0 = base
+    cav = [(cost({**start, "ci": float(x)}), float(x)) for x in a.cavity.split(",")]
+    cav.sort(); log["cavity"] = {str(x): round(c, 4) for c, x in cav}
+    if cav[0][0] < c0: c0 = cav[0][0]; start = {**start, "ci": cav[0][1]}
+    keys = [k for k in a.refine.split(",") if start["ribs"] or k not in ("amp", "phase")]
+    x0 = np.array([start[k] for k in keys])
+    st = np.array([0.3 if k == "phase" else 0.02 if k in ("theta", "yaw") else 0.03 * abs(x0[i]) + 1e-3
+                   for i, k in enumerate(keys)])
+    best_c = [c0, start]
 
-        def f(x):
-            p = {**start, **dict(zip(keys, x))}; c = cost(p)
-            if c < best_c[0]: best_c[:] = [c, p]
-            return c
-        minimize(f, x0, method="Nelder-Mead", options={"maxfev": a.maxfev,
-                 "initial_simplex": np.vstack([x0] + [x0 + np.eye(len(x0))[i] * st[i] for i in range(len(x0))])})
-        best = best_c[1]; log["refined_cost"] = round(best_c[0], 4)
+    def f(x):
+        p = {**start, **dict(zip(keys, x))}; c = cost(p)
+        if c < best_c[0]: best_c[:] = [c, p]
+        return c
+    minimize(f, x0, method="Nelder-Mead", options={"maxfev": a.maxfev,
+             "initial_simplex": np.vstack([x0] + [x0 + np.eye(len(x0))[i] * st[i] for i in range(len(x0))])})
+    best = best_c[1]; log["refined_cost"] = round(best_c[0], 4)
     write(best, a.out)
     log["params"] = {k: round(float(best[k]), 5) for k in M.NAMES}
     json.dump(log, open(a.out.replace(".py", ".json"), "w"), indent=1); print(json.dumps(log))

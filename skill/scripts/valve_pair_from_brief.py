@@ -29,11 +29,13 @@ from hull_from_brief import PROGRAM, VIEWS, basis  # noqa: E402
 
 _g = [(i / 7, j / 7) for i in range(8) for j in range(8 - i)]
 W_SPLAT = np.array([[u, v, 1 - u - v] for u, v in _g])    # 36 barycentric samples per triangle
-NAMES = ["cx", "cy", "yaw", "a", "b", "c", "k", "t", "s", "theta", "hz", "ux", "uy", "ribs", "amp", "phase", "nseg", "fphase"]
+NAMES = ["cx", "cy", "yaw", "a", "b", "c", "k", "t", "s", "theta", "hz", "ux", "uy", "ribs", "amp", "phase", "nseg", "fphase", "ci"]
 
 
-def cap(a, b, c, k, t, nr=40, nf=96, ux=0.0, uy=0.0, ribs=0, amp=0.0, phase=0.0, fphase=0.0):
+def cap(a, b, c, k, t, nr=40, nf=96, ux=0.0, uy=0.0, ribs=0, amp=0.0, phase=0.0, fphase=0.0, ci=1.0):
     """Thin elliptical cap, concave up, rim at z=0, deepest point (apex) at (ux a, uy b).
+    ci < 1 makes the inside cavity shallower than the outside (a shell thick at the apex, thin at
+    the rim): the outline is unchanged, but views into the open clam see the shallower cavity.
     Returns verts, faces (closed shell)."""
     r = np.linspace(0, 1, nr)
     f = np.linspace(0, 2 * np.pi, nf, endpoint=False) + fphase   # nf may be coarse: flat facets
@@ -42,7 +44,7 @@ def cap(a, b, c, k, t, nr=40, nf=96, ux=0.0, uy=0.0, ribs=0, amp=0.0, phase=0.0,
     zi = -c * np.clip(1 - R * R, 0, None) ** k
     if ribs and amp:                                   # radial ribs: relative dome height, zero at apex and rim
         zi = zi * (1 + amp * R * np.cos(ribs * F + phase))
-    inner = np.stack([x, y, zi], -1).reshape(-1, 3)
+    inner = np.stack([x, y, zi * ci], -1).reshape(-1, 3)
     outer = np.stack([x, y, zi - t], -1).reshape(-1, 3)
     V = np.concatenate([inner, outer])
     n0 = nr * nf
@@ -69,12 +71,13 @@ def place(p, nr=40, nf=96):
     ribs, amp = (int(round(p[13])), p[14]) if len(p) > 14 else (0, 0.0)
     phase = p[15] if len(p) > 15 else 0.0
     nseg, fph = (int(round(p[16])), p[17]) if len(p) > 17 else (0, 0.0)
+    ci = p[18] if len(p) > 18 and p[18] > 0 else 1.0
     if ribs:
         nf = max(nf, 8 * ribs)
     if nseg >= 3:                                     # match a coarse source mesh: one facet per segment
         nf = nseg
-    Vb, Fb = cap(a, b, c, k, t, nr, nf, ux, uy, ribs, amp, phase, fph)
-    Vt, Ft = cap(a * s, b * s, c * s, k, t, nr, nf, ux, uy, ribs, amp, phase, fph)
+    Vb, Fb = cap(a, b, c, k, t, nr, nf, ux, uy, ribs, amp, phase, fph, ci)
+    Vt, Ft = cap(a * s, b * s, c * s, k, t, nr, nf, ux, uy, ribs, amp, phase, fph, ci)
     Vt = Vt * np.array([1, 1, -1.0])                  # dome convex up, opening down
     Ft = Ft[:, ::-1]
     hx = a                                           # hinge at +x end (yaw covers the other end)
