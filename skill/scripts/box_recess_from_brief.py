@@ -158,6 +158,9 @@ def main():
     ap.add_argument("--free-hidden", action="store_true",
                     help="search rims whose inner wall the iso view cannot see (default: tie each to its visible partner)")
     ap.add_argument("--time", type=float, default=1800)
+    ap.add_argument("--trim-small", type=float, default=0.0,
+                    help="first shorten small boxes (volume under this share of the largest) along their long axes by "
+                         "shading: a pull or knob seen only head-on by its view's outline comes out as a full-width bar")
     a = ap.parse_args()
     t_start = time.time()
     ref = sample_dirs(a.id)["ref"]
@@ -167,7 +170,43 @@ def main():
     J = Judge(ref, a.views.split(","), a.cost)
     to_cam = -np.asarray(basis(*VIEWS["iso"])[0], float)
     cur = J(boxes)
-    log = {"base_cost": round(cur, 1), "px": round(px, 5), "faces": []}
+    log = {"base_cost": round(cur, 1), "px": round(px, 5), "faces": [], "trims": []}
+    if a.trim_small > 0:
+        vol = [(b[1] - b[0]) * (b[3] - b[2]) * (b[5] - b[4]) for b in boxes]
+        for i, b in enumerate(boxes):
+            if vol[i] >= a.trim_small * max(vol):
+                continue
+            ext = [b[1] - b[0], b[3] - b[2], b[5] - b[4]]
+            for ax in range(3):
+                if ext[ax] < 3 * min(ext) or ext[ax] < 6 * px or time.time() - t_start > a.time:
+                    continue
+                lo0, hi0 = b[2 * ax], b[2 * ax + 1]; L = hi0 - lo0
+                best = (lo0, hi0); bc = cur
+                for f in (0.08, 0.12, 0.18, 0.25, 0.35, 0.5, 0.7):
+                    w = f * L
+                    for k in range(13):
+                        c0 = lo0 + w / 2 + (L - w) * k / 12
+                        bb = [list(x) for x in boxes]; bb[i][2 * ax], bb[i][2 * ax + 1] = c0 - w / 2, c0 + w / 2
+                        cc = J(bb)
+                        if cc < bc:
+                            best, bc = (c0 - w / 2, c0 + w / 2), cc
+                for step in (2 * px, px, px / 2):
+                    moved = True
+                    while moved and time.time() - t_start < a.time:
+                        moved = False
+                        for j, sg in ((0, -1), (0, 1), (1, -1), (1, 1)):
+                            nb = list(best); nb[j] += sg * step
+                            if nb[1] - nb[0] < px:
+                                continue
+                            bb = [list(x) for x in boxes]; bb[i][2 * ax], bb[i][2 * ax + 1] = nb
+                            cc = J(bb)
+                            if cc < bc:
+                                best, bc, moved = tuple(nb), cc, True
+                ent = {"box": i, "axis": ax, "from": [round(lo0, 4), round(hi0, 4)],
+                       "to": [round(best[0], 4), round(best[1], 4)], "cost": round(bc, 1), "before": round(cur, 1)}
+                if bc < cur:
+                    boxes[i][2 * ax], boxes[i][2 * ax + 1] = best; cur = bc; b = boxes[i]
+                log["trims"].append(ent); print(json.dumps(ent), flush=True)
     for (i, ax, sg) in candidate_faces(boxes, to_cam, px):
         if time.time() - t_start > a.time:
             log["stopped"] = "time"; break

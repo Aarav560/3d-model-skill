@@ -72,6 +72,27 @@ def shell_mesh(A, d, R, L, p, s0, wall, seg=72, rings=32):
     return np.array(V, np.float32), np.array(F, np.int32)
 
 
+def cap_mesh(A, d, r0, s0, h, seg=48, rings=8):
+    """Closed dome over the shade's cut top: radius r0 at s0, bulging h back along -d (h = 0: a flat lid)."""
+    d = d / np.linalg.norm(d)
+    a = np.array([1.0, 0, 0]) if abs(d[0]) < 0.9 else np.array([0, 1.0, 0])
+    e1 = np.cross(d, a); e1 /= np.linalg.norm(e1); e2 = np.cross(d, e1)
+    t = np.linspace(0, 2 * np.pi, seg, endpoint=False)
+    V, F = [], []
+    for ph in np.linspace(0, np.pi / 2, rings, endpoint=False):
+        for x in t:
+            V.append(A + (s0 - h * math.sin(ph)) * d + r0 * math.cos(ph) * (math.cos(x) * e1 + math.sin(x) * e2))
+    V.append(A + (s0 - h) * d)
+    for i in range(rings - 1):
+        for j in range(seg):
+            a_, b_ = i * seg + j, i * seg + (j + 1) % seg
+            F.extend([(a_, b_, a_ + seg), (b_, b_ + seg, a_ + seg)])
+    top = len(V) - 1
+    for j in range(seg):
+        F.append(((rings - 1) * seg + j, (rings - 1) * seg + (j + 1) % seg, top))
+    return np.array(V, np.float32), np.array(F, np.int32)
+
+
 def program(meshes):
     Vs, Fs, off = [], [], 0
     for V, F in meshes:
@@ -92,6 +113,10 @@ def main():
     ap.add_argument("--wall", type=float, default=0.002)
     ap.add_argument("--time", type=float, default=900)
     ap.add_argument("--clean-rods", action="store_true", help="first drop rods near the shade where rendering says so")
+    ap.add_argument("--cap", action="store_true", help="also try closing the shade's top with a dome (bulge searched)")
+    ap.add_argument("--refine-prims", action="store_true",
+                    help="after the shade, nudge the base disc (radius, height, centre) and each rod's radius, and drop "
+                         "any rod the renders say is junk")
     a = ap.parse_args()
     t0 = time.time()
     ref = sample_dirs(a.id)["ref"]
@@ -109,7 +134,12 @@ def main():
         A = c[0:3] + q["ds"] * dir_from(c[3], c[4])
         d = dir_from(c[3] + q["dth"], c[4] + q["dph"])
         L = c[6] * q["kL"]; R = L * math.tan(c[5] * q["ka"])
-        return shell_mesh(A, d, R, L, q["p"], max(c[7] * q["kL"], 1e-4), a.wall)
+        s0 = max(c[7] * q["kL"], 1e-4)
+        V, F = shell_mesh(A, d, R, L, q["p"], s0, a.wall)
+        if q.get("cap", -1) >= 0:
+            Vc, Fc = cap_mesh(A, d, R * (s0 / L) ** q["p"], s0, q["cap"] * R * (s0 / L) ** q["p"])
+            V, F = np.concatenate([V, Vc]), np.concatenate([F, Fc + len(V)])
+        return V, F
 
     def cost(q):
         nrender[0] += 1
@@ -162,6 +192,16 @@ def main():
         if cc < bc:
             best, bc = qq, cc
     steps = {"p": 0.08, "ka": 0.05, "kL": 0.04, "dth": 0.03, "dph": 0.03, "ds": 0.004}
+    if a.cap:
+        caps = {}
+        for hb in (0.0, 0.4, 0.8, 1.2):
+            qq = dict(best); qq["cap"] = hb
+            caps[hb] = cc = cost(qq)
+            if cc < bc:
+                best, bc = qq, cc
+        grid["cap"] = {str(k): round(v, 1) for k, v in caps.items()}
+        if "cap" in best:
+            steps["cap"] = 0.15
     for _ in range(4):
         moved = True
         while moved and time.time() - t0 < a.time:
@@ -169,15 +209,53 @@ def main():
             for k in steps:
                 for sg in (-1, 1):
                     qq = dict(best); qq[k] += sg * steps[k]
-                    if not (0.25 <= qq["p"] <= 2.0 and qq["ka"] > 0.3 and qq["kL"] > 0.3):
+                    if not (0.25 <= qq["p"] <= 2.0 and qq["ka"] > 0.3 and qq["kL"] > 0.3 and qq.get("cap", 0) >= 0):
                         continue
                     cc = cost(qq)
                     if cc < bc:
                         best, bc, moved = qq, cc, True
                         break
         steps = {k: v / 2 for k, v in steps.items()}
+    nref = {"disc": 0, "rod_r": 0, "rod_drop": 0}
+    others = [(k, list(map(float, p))) for i, (k, p) in enumerate(prims) if i != ci]
+    alive = [True] * len(others)
+    for j in dropped:
+        alive[j] = False
+    if a.refine_prims:
+        def rebuild():
+            fixed[:] = [prim_mesh(k, p, a.wall) for (k, p), al in zip(others, alive) if al]
+        for rnd in range(2):
+            for j, (k, p) in enumerate(others):
+                if not alive[j] or time.time() - t0 > a.time:
+                    continue
+                if k == "disc":       # [x, y, z0, z1, r]
+                    for idx, stp in ((4, 0.03 * p[4]), (3, 0.004), (0, 0.004), (1, 0.004)):
+                        for _ in range(4):
+                            moved = False
+                            for sg in (-1, 1):
+                                old = p[idx]; p[idx] = old + sg * stp; rebuild(); cc = cost(best)
+                                if cc < bc:
+                                    bc, moved = cc, True; nref["disc"] += 1; break
+                                p[idx] = old
+                            if not moved:
+                                break
+                elif k == "rod":
+                    alive[j] = False; rebuild(); cc = cost(best)
+                    if cc < bc:
+                        bc = cc; nref["rod_drop"] += 1; continue
+                    alive[j] = True
+                    for _ in range(3):
+                        moved = False
+                        for f_ in (0.8, 1.25):
+                            old = p[6]; p[6] = max(old * f_, 0.002); rebuild(); cc = cost(best)
+                            if cc < bc:
+                                bc, moved = cc, True; nref["rod_r"] += 1; break
+                            p[6] = old
+                        if not moved:
+                            break
+            rebuild()
     open(a.out, "w").write(program(fixed + [shade(best)]))
-    log = {"rods_dropped": len(dropped), "cost_cone": round(c_cone, 1), "p_grid": {str(k): round(v, 1) for k, v in grid.items()},
+    log = {"refine": nref, "prims": [[k, p] for (k, p), al in zip(others, alive) if al], "rods_dropped": len(dropped), "cost_cone": round(c_cone, 1), "p_grid": {str(k): (round(v, 1) if not isinstance(v, dict) else v) for k, v in grid.items()},
            "cost": round(bc, 1), "shade": {k: round(v, 4) for k, v in best.items()}, "renders": nrender[0],
            "secs": round(time.time() - t0)}
     if a.log:
