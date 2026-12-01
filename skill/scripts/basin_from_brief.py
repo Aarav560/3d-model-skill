@@ -88,14 +88,26 @@ def prism_outline(frame, masks, tol_px=2.0):
     from skimage.measure import approximate_polygon, find_contours
 
     res = masks["top_mask"].shape[0]; px = frame["view_width"] / res; c = frame["center"]
+    ztop = frame["bbox_max"][2]
     for v in ("front", "right"):
         m = masks[f"{v}_mask"]; rows = np.flatnonzero(m.any(1))
         if len(rows) < 4:
             return None
         L = np.array([np.flatnonzero(m[r])[0] for r in rows]); R = np.array([np.flatnonzero(m[r])[-1] for r in rows])
+        # the block is the run of full-width rows up from the bottom; narrower rows above it are parts
+        # standing on the top (a tap, a knob) and are left to the hull
+        w = R - L + 1; body = w >= 0.9 * w.max()
+        k = len(rows) - 1
+        while k > 0 and body[k - 1]:
+            k -= 1
+        if body[:k].any() or len(rows) - k < 4:
+            return None
+        rows, L, R = rows[k:], L[k:], R[k:]
         inner = slice(1, -1)
         if np.ptp(L[inner]) > tol_px or np.ptp(R[inner]) > tol_px or (m[rows[1]: rows[-1]].sum(1) < (R - L + 1)[1:-1] - tol_px).any():
             return None
+        if k > 0:
+            ztop = min(ztop, c[2] + (res / 2 - rows[0]) * px)
     t = masks["top_mask"].astype(float)
     cs = find_contours(np.pad(t, 1), 0.5)
     if not cs:
@@ -123,7 +135,22 @@ def prism_outline(frame, masks, tol_px=2.0):
             tt = np.linalg.solve(A, p2 - p1); pts.append(p1 + tt[0] * d1)
         poly = np.array(pts)
     xy = np.stack([(poly[:, 1] + 0.5 - res / 2) * px + c[0], (res / 2 - poly[:, 0] - 0.5) * px + c[1]], 1)
-    return xy
+    return xy, ztop
+
+
+def grow_polygon(xy, d):
+    """Offset a simple polygon outward by d (world units), keeping straight edges and sharp corners."""
+    if not d:
+        return xy
+    area = 0.5 * np.sum(xy[:, 0] * np.roll(xy[:, 1], -1) - np.roll(xy[:, 0], -1) * xy[:, 1])
+    sgn = 1.0 if area > 0 else -1.0          # counter-clockwise: outward normal is (dy, -dx)
+    out = []
+    for i in range(len(xy)):
+        e1 = xy[i] - xy[i - 1]; e2 = xy[(i + 1) % len(xy)] - xy[i]
+        n1 = sgn * np.array([e1[1], -e1[0]]) / max(np.linalg.norm(e1), 1e-12)
+        n2 = sgn * np.array([e2[1], -e2[0]]) / max(np.linalg.norm(e2), 1e-12)
+        out.append(xy[i] + d * (n1 + n2) / max(1 + n1 @ n2, 0.2))
+    return np.array(out)
 
 
 def polygon_sdf(xy, X, Y):
@@ -163,11 +190,15 @@ def build(frame, masks, occ, lo, vs, B, dist_px, px, rim, depth, wallw, gamma, h
     if hmap is not None:   # refined per-pixel heights (rim outside the basin)
         h = ndimage.map_coordinates(np.where(np.isnan(hmap), rim, hmap), [fr, fc], order=1, mode="nearest")
     if prism is not None:   # straight-sided block: exact flat walls, top and bottom
-        sd = polygon_sdf(prism, X, Y)
+        poly, z1 = prism
+        sd = polygon_sdf(poly, X, Y)
         fxy = np.clip(sd / (2 * vs) + 0.5, 0, 1)   # linear over two voxels so marching cubes lands exactly
-        z0, z1 = frame["bbox_min"][2], frame["bbox_max"][2]
+        z0 = frame["bbox_min"][2]
         fz = np.minimum(np.clip((zs - z0) / (2 * vs) + 0.5, 0, 1), np.clip((z1 - zs) / (2 * vs) + 0.5, 0, 1))
         field = np.minimum(fxy[:, :, None], fz[None, None, :]).astype(np.float32)
+        if z1 < frame["bbox_max"][2] - vs:        # parts standing on the block's top keep the hull
+            hull = ndimage.gaussian_filter(occ.astype(np.float32), 0.6)
+            field = np.where((zs > z1 - vs)[None, None, :], np.maximum(field, hull), field)
     else:
         field = ndimage.gaussian_filter(occ.astype(np.float32), 0.6)   # planar sides without voxel steps
     gy, gx = np.gradient(h, vs)   # scale by the slope so steep walls stay a clean distance field
@@ -252,6 +283,7 @@ def main():
     ap.add_argument("--rim-z", type=float, default=None)
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--no-prism", action="store_true", help="never treat the outside as a straight-sided block")
+    ap.add_argument("--prism-grow", type=float, default=0.0, help="grow the block outline outward by this many pixels")
     ap.add_argument("--iso-region", action="store_true", help="score iso only where the inside shows (drops outer-wall noise)")
     ap.add_argument("--no-search", action="store_true")
     ap.add_argument("--depth", type=float, default=None); ap.add_argument("--wallw", type=float, default=None)
@@ -275,8 +307,10 @@ def main():
     z0 = frame["bbox_min"][2]
     S = radial_coord(B) if a.profile == "radial" else None
     prism = None if a.no_prism else prism_outline(frame, masks)
+    if prism is not None and a.prism_grow:
+        prism = (grow_polygon(prism[0], a.prism_grow * frame["view_width"] / masks["top_mask"].shape[0]), prism[1])
     if prism is not None and a.rim_z is None:
-        rim = frame["bbox_max"][2]
+        rim = prism[1]
     if S is None:
         P = {"depth": a.depth or 0.5 * (rim - z0), "wallw": a.wallw or 0.35 * dist_px.max() * px, "gamma": a.gamma}
     else:
@@ -305,13 +339,13 @@ def main():
     def cost(p):
         f = tempfile.mktemp(suffix=".py"); make(p, f)
         c = shade_cost(a.id, f, region=region); os.remove(f); return c
-    info = {**floor_info, "prism_sides": 0 if prism is None else len(prism), "rim_z": round(rim, 5), "basin_px": int(B.sum()), "max_inset": round(float(dist_px.max() * px), 5)}
+    info = {**floor_info, "prism_sides": 0 if prism is None else len(prism[0]), "block_top": None if prism is None else round(float(prism[1]), 5), "rim_z": round(rim, 5), "basin_px": int(B.sum()), "max_inset": round(float(dist_px.max() * px), 5)}
     if not a.no_search:
         best = cost(P)
         steps = {"depth": 0.25 * P["depth"], "wallw": 0.3 * P["wallw"], "gamma": 0.3 if S is None else 0.15}
         lim = {"depth": (0.02 * (rim - z0), rim - z0 - vs), "wallw": (px, dist_px.max() * px * 1.5), "gamma": (0.3, 3.0)}
         if S is not None:
-            steps["wallw"] = 0.8; lim["wallw"] = (0.3, 12.0); lim["gamma"] = (0.1, 2.0)
+            steps["wallw"] = 0.8; lim["wallw"] = (0.3, 40.0); lim["gamma"] = (0.1, 4.0)
         for _ in range(a.rounds):
             for k in (("wallw", "gamma") if fixed_depth else ("depth", "wallw", "gamma")):
                 improved = True
