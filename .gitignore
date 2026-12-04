@@ -5,3 +5,6 @@ runs/
 __pycache__/
 *.blend1
 *.tar
+evals/manifest.sqlite
+evals/failures.csv
+*_fitted.py
