@@ -88,14 +88,59 @@ def thin_share(masks: dict) -> float:
     return best
 
 
+_FAST = None  # the fastworker process, started on first use
+
+
+def _fast_capture(code: str, out: str, frame: str, res: int, timeout: int) -> dict:
+    """capture() for fitting loops: a long-lived Blender worker runs the program and rasterises the
+    four views (fastworker.py, fastrig.py). Same views.npz and view PNGs as the rig, no chamfer
+    points or occupancy, no Blender start-up per trial."""
+    import select
+    global _FAST
+    os.makedirs(out, exist_ok=True)
+    t0 = time.time()
+    if _FAST is None or _FAST.poll() is not None:
+        _FAST = subprocess.Popen([PY, os.path.join(SCRIPTS, "fastworker.py")], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    req = {"code": os.path.abspath(code), "out": os.path.abspath(out), "frame": os.path.abspath(frame), "res": res}
+    st_path = os.path.join(out, "status.json")
+    try:
+        _FAST.stdin.write(json.dumps(req) + "\n"); _FAST.stdin.flush()
+        ready, _, _ = select.select([_FAST.stdout], [], [], timeout)
+        line = _FAST.stdout.readline() if ready else ""
+    except (BrokenPipeError, OSError):
+        line = ""
+    if not line:
+        try:
+            _FAST.kill()
+        except Exception:  # noqa: BLE001
+            pass
+        _FAST = None
+        if not os.path.exists(st_path):
+            json.dump({"ok": False, "error": f"fast worker gave no answer within {timeout}s"}, open(st_path, "w"))
+    if not os.path.exists(st_path):
+        json.dump({"ok": False, "error": "fast worker crashed before writing status"}, open(st_path, "w"))
+    st = json.load(open(st_path))
+    st["wall"] = round(time.time() - t0, 2)
+    return st
+
+
 def capture(code: str, out: str, frame: str | None = None, res: int | None = None, occupancy: bool = True,
-            timeout: int = 600) -> dict:
+            timeout: int = 600, fast: bool | None = None) -> dict:
     """Run a program through the fixed rig in a separate process (programs are untrusted).
 
     With a frame and no res, the capture uses the frame's own resolution, so every tool that
-    renders an attempt against a reference matches the reference's pixel grid."""
+    renders an attempt against a reference matches the reference's pixel grid.
+
+    A capture without occupancy is a fitting or diagnostic render, and goes through the fast worker
+    by default (set SKILL3D_FAST=0, or pass fast=False, for the full rig); scored captures always
+    keep occupancy and so always use the rig."""
     if res is None:
         res = frame_res(frame)
+    if fast is None:
+        fast = (not occupancy) and frame is not None and os.environ.get("SKILL3D_FAST", "1") != "0"
+    if fast and frame is not None and not occupancy:
+        return _fast_capture(code, out, frame, res, timeout)
     cmd = [PY, os.path.join(SCRIPTS, "render_rig.py"), "--code", os.path.abspath(code), "--out",
            os.path.abspath(out), "--res", str(res)]
     if frame:

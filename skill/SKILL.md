@@ -25,6 +25,14 @@ python skill/scripts/validate_scorer.py --objects tests/objects --work /tmp/val 
 No GPU or display is needed: the rig ray-casts, so the same program gives the same pixels
 everywhere (about 1 s per capture on a laptop CPU).
 
+Fitting loops do not pay that per trial. Every `capture(..., occupancy=False)` (all the
+`*_from_brief.py` fitters, `mask_diff`, `shade_*`, `fit_*`) goes to one long-lived Blender
+worker (`fastworker.py`) that rasterises the four views with `fastrig.py` instead of casting
+one ray per pixel and skips the scorer-only chamfer points. The views are the rig's own pixels
+(on 95 past attempt meshes: 94 identical masks, the last 1 pixel off; 92 identical shading), at 5 to 15x the
+speed for meshes under ~100k triangles and about 2x for dense ones. Scored captures keep
+occupancy and always use the full rig. `SKILL3D_FAST=0` turns the worker off.
+
 ## 1. What "accurate" means here
 
 An attempt PASSES only if all of these hold against the reference, in the reference's
@@ -166,6 +174,7 @@ carve or one shell fit, check the proxy, and stop when it stops gaining.
 | `fit_params.py` | Powell fit of named top-level numbers against visible silhouettes (stalls past ~8 parameters) |
 | `lathe_profile.py` | outer (r, z) profile of a round part straight from the front mask |
 | `rodraster.py` | exact analytic silhouette of N-gon rods for fast thin-part fits |
+| `fastrig.py` / `fastworker.py` | in-process view raster matching the rig, and the reusable Blender worker behind fast fitting captures |
 | `shade_diff.py` / `shade_grid.py` | shading mismatch inside both silhouettes, and a grid search on it |
 | `shade_fit.py` | coordinate search on shading mismatch plus weighted XOR; the second fitter once silhouettes are close |
 | `diag/` | between-round helpers: per-variant shading and XOR scores, XOR and shading maps, row scans, side-by-side renders (see `diag/README.md`) |
