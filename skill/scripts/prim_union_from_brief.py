@@ -440,7 +440,7 @@ def radial_legs(J, prims, n, vs, t_end):
                                 cx + dx + rt_ * math.cos(t), cy + dy + rt_ * math.sin(t), ztop, r_]])
         return out
     # thin legs: a 0.4 px shift flips a whole pixel column along the leg, so the centre is searched too
-    q = [rf, rt, ph, rr, 0.0, 0.0]; cur = J.cost(build(q))
+    q = [rf, rt, ph, rr, 0.0, 0.0]; cur = J.cost(build(q)); c_free = J.cost(prims)
     steps = [2 * J.px, 2 * J.px, 0.02, 0.5 * J.px, J.px, J.px]
     for _ in range(8):
         for i in range(6):
@@ -455,7 +455,13 @@ def radial_legs(J, prims, n, vs, t_end):
                     else:
                         break
         steps = [s_ / 2 for s_ in steps]
-    return build(q), {"n": n, "foot_r": round(q[0], 4), "top_r": round(q[1], 4), "phase": round(q[2], 4), "r": round(q[3], 5), "shift": [round(q[4], 5), round(q[5], 5)], "cost": cur}
+    note = {"n": n, "foot_r": round(q[0], 4), "top_r": round(q[1], 4), "phase": round(q[2], 4), "r": round(q[3], 5),
+            "shift": [round(q[4], 5), round(q[5], 5)], "cost": cur, "cost_free_rods": c_free}
+    # a leg count that doesn't match the object, or legs estimated from crooked fragments, can end far worse
+    # than the free rods it replaces; keep the free rods then
+    if cur >= c_free:
+        note["kept"] = "free rods"; return prims, note
+    return build(q), note
 
 
 def radial_rungs(J, prims, vs, t_end):
