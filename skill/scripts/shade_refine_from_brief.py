@@ -291,7 +291,7 @@ def main():
                 a1, b1, r1 = rods[i1]; a2, b2, r2 = rods[i2]
                 ends = [(e, f) for e in (a1, b1) for f in (a2, b2)]
                 e, f = min(ends, key=lambda t: np.linalg.norm(t[0] - t[1]))
-                if np.linalg.norm(e - f) > 4 * px_ or min(e[2], f[2]) < 0.1:
+                if np.linalg.norm(e - f) > 8 * px_ or min(e[2], f[2]) < 0.1:  # the fit can leave a gap at the bend
                     continue
                 d1, d2 = b1 - a1, b2 - a2
                 d1 = d1 / (np.linalg.norm(d1) + 1e-12); d2 = d2 / (np.linalg.norm(d2) + 1e-12)
