@@ -120,6 +120,9 @@ def main():
     ap.add_argument("--rod-ends", action="store_true",
                     help="with --refine-prims: also try each near-vertical rod stood upright, then nudge every rod end "
                          "by a pixel along x, y and z (a post fitted with a slight lean)")
+    ap.add_argument("--hinge", action="store_true",
+                    help="try a short fat cylinder across each bend where two arm rods meet (an elbow hinge), "
+                         "axis normal to the two arms, size searched on the rendered views")
     a = ap.parse_args()
     t0 = time.time()
     ref = sample_dirs(a.id)["ref"]
@@ -274,8 +277,44 @@ def main():
                         if not moved:
                             break
             rebuild()
+    hinges = []
+    if a.hinge:
+        # practice lamps (three of them) lost .01 to .03 of depth at the elbow: the brief shows a barrel hinge
+        # two to three arm widths across where the fit only has the arms' rod ends meeting
+        def rebuild_h(extra):
+            fixed[:] = [prim_mesh(k, p, a.wall) for (k, p), al in zip(others, alive) if al] + \
+                       [prim_mesh("rod", h, a.wall) for h in extra]
+        rods = [(np.array(p[0:3]), np.array(p[3:6]), p[6]) for (k, p), al in zip(others, alive) if al and k == "rod"]
+        joints = []
+        for i1 in range(len(rods)):
+            for i2 in range(i1 + 1, len(rods)):
+                a1, b1, r1 = rods[i1]; a2, b2, r2 = rods[i2]
+                ends = [(e, f) for e in (a1, b1) for f in (a2, b2)]
+                e, f = min(ends, key=lambda t: np.linalg.norm(t[0] - t[1]))
+                if np.linalg.norm(e - f) > 4 * px_ or min(e[2], f[2]) < 0.1:
+                    continue
+                d1, d2 = b1 - a1, b2 - a2
+                d1 = d1 / (np.linalg.norm(d1) + 1e-12); d2 = d2 / (np.linalg.norm(d2) + 1e-12)
+                ax = np.cross(d1, d2); n_ = np.linalg.norm(ax)
+                if n_ < math.sin(math.radians(12)):
+                    continue
+                joints.append(((e + f) / 2, ax / n_, max(r1, r2)))
+        for J_, ax, rr in joints:
+            if time.time() - t0 > a.time:
+                break
+            cand = None
+            for kr in (1.6, 2.2, 2.8, 3.5):
+                for kh in (0.8, 1.2, 1.8):
+                    R_, H_ = kr * rr, kh * kr * rr
+                    h = list(map(float, J_ - H_ * ax)) + list(map(float, J_ + H_ * ax)) + [float(R_)]
+                    rebuild_h(hinges + [h]); cc = cost(best)
+                    if cc < bc:
+                        bc, cand = cc, h
+            if cand is not None:
+                hinges.append(cand)
+        rebuild_h(hinges)
     open(a.out, "w").write(program(fixed + [shade(best)]))
-    log = {"refine": nref, "prims": [[k, p] for (k, p), al in zip(others, alive) if al], "rods_dropped": len(dropped), "cost_cone": round(c_cone, 1), "p_grid": {str(k): (round(v, 1) if not isinstance(v, dict) else v) for k, v in grid.items()},
+    log = {"refine": nref, "hinges": len(hinges), "prims": [[k, p] for (k, p), al in zip(others, alive) if al] + [["rod", h] for h in hinges], "rods_dropped": len(dropped), "cost_cone": round(c_cone, 1), "p_grid": {str(k): (round(v, 1) if not isinstance(v, dict) else v) for k, v in grid.items()},
            "cost": round(bc, 1), "shade": {k: round(v, 4) for k, v in best.items()}, "renders": nrender[0],
            "secs": round(time.time() - t0)}
     if a.log:
