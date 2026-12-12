@@ -130,7 +130,8 @@ def cone_mesh(A, d, alpha, L, wall, solid, seg=72, rings=24, s0=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
-    ap.add_argument("--sub", type=int, default=3)
+    ap.add_argument("--sub", type=int, default=None,
+                    help="voxels per pixel; default 3 at 256 px and 1 at 512 px (3 at 512 px needed over 12 GB)")
     ap.add_argument("--open-r", type=float, default=0.012, help="opening radius in metres (rods thinner than 2x this vanish)")
     ap.add_argument("--wall", type=float, default=0.002)
     ap.add_argument("--solid", action="store_true")
@@ -144,6 +145,8 @@ def main():
     frame = json.load(open(os.path.join(ref, "frame.json")))
     masks = dict(np.load(os.path.join(ref, "masks.npz")))
     res = masks["front_mask"].shape[0]; px = frame["view_width"] / res
+    if a.sub is None:
+        a.sub = min(3, max(1, 768 // res))
     occ, lo, vs = carve(frame, masks, a.sub)
     # find the lump on a coarse grid (the opening is the slow part), then bring it back to full size
     k_ = max(1, a.sub)

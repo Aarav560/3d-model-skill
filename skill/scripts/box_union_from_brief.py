@@ -297,7 +297,8 @@ def main():
     ap.add_argument("--occ", default="", help="start from this occupancy (_occ.npz) instead of the plain hull")
     ap.add_argument("--sub", type=int, default=2)
     ap.add_argument("--fill", type=float, default=0.97)
-    ap.add_argument("--leftover", type=float, default=0.01)
+    ap.add_argument("--leftover", type=float, default=0.002,
+                    help="stop adding seed boxes when this share of the hull is left; 0.01 dropped a monitor neck (held-out .729 to .975 at 0.002)")
     ap.add_argument("--max-boxes", type=int, default=12)
     ap.add_argument("--steps", default="8,4,2,1,0.5", help="face moves, in pixels")
     ap.add_argument("--sweeps", type=int, default=4)

@@ -523,7 +523,7 @@ def main():
                     help="drop rods lying mostly inside the shade cone (hull left in its mouth); can drop real arm "
                          "ends too, so shade_refine_from_brief --clean-rods, which checks each drop by rendering, is safer")
     ap.add_argument("--cone", default="", help="cone_part_from_brief log (JSON line) with apex/axis/half_angle_deg/length/tip_cut")
-    ap.add_argument("--sub", type=int, default=2)
+    ap.add_argument("--sub", type=int, default=None, help="voxels per pixel; default 2 at 256 px and 1 at 512 px")
     ap.add_argument("--wall", type=float, default=0.002)
     ap.add_argument("--no-base", action="store_true")
     ap.add_argument("--open-r", type=int, default=2, help="opening radius (voxels) before skeletonising")
@@ -550,6 +550,8 @@ def main():
     frame = json.load(open(os.path.join(ref, "frame.json")))
     masks = dict(np.load(os.path.join(ref, "masks.npz")))
     J = PrimJudge(frame, masks, ref, ["front", "right", "top", "iso"])
+    if a.sub is None:
+        a.sub = min(2, max(1, 512 // masks["front_mask"].shape[0]))
     occ_h, lo, vs = carve(frame, masks, a.sub)
     occ_pts = np.argwhere(occ_h) * vs + lo
     if a.init:
