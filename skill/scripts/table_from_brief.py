@@ -42,6 +42,9 @@ def main():
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True); ap.add_argument("--log", default="")
     ap.add_argument("--apron-t", type=float, default=0.02, help="apron board thickness (hidden from every view)")
     ap.add_argument("--max-inset", type=float, default=0.08)
+    ap.add_argument("--no-refine-legs", dest="refine_legs", action="store_false")
+    ap.add_argument("--no-flush-split", dest="flush_split", action="store_false",
+                    help="skip the top/apron split tried when no apron shows in the silhouettes")
     a = ap.parse_args()
     ref = sample_dirs(a.id)["ref"]
     fr = json.load(open(os.path.join(ref, "frame.json"))); M = np.load(os.path.join(ref, "masks.npz"))
@@ -78,7 +81,9 @@ def main():
     lw = float(np.mean(lw_x + lw_y))
     G = {v: np.asarray(Image.open(os.path.join(ref, f"view_{v}.png")).convert("L"), np.float32) for v in VIEWS}
 
-    def prims(round_legs, inset):
+    def prims(round_legs, inset, split=None, lw=None):
+        zt, za, ax, ay = split or (zt_, za_, ax_, ay_)
+        lw = lw_ if lw is None else lw
         P = [["box", [x0, x1, y0, y1, zt, z1]]]
         top_of_legs = zt
         if za is not None:
@@ -105,6 +110,7 @@ def main():
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    zt_, za_, ax_, ay_, lw_ = zt, za, ax, ay, lw
     log = {"top": [round(zt, 4), round(z1, 4)], "apron_bottom": None if za is None else round(za, 4),
            "legs": [[round(u, 4) for u in p] for p in legs_xy], "leg_width": round(lw, 4)}
     shape = {rl: cost(prims(rl, 0.0)) for rl in (True, False)}
@@ -122,8 +128,45 @@ def main():
                     if cc < bc:
                         best, bc = cand, cc
         log["inset_grid"] = {str(round(k, 4)): round(v, 1) for k, v in grid.items()}
+    split = None
+    flush = max(fx[0][0] - x0, x1 - fx[1][1], ry[0][0] - y0, y1 - ry[1][1]) < 1.5 * px
+    if za is None and a.flush_split and flush and z1 - zt > 4 * px:
+        # legs flush with the top's edges: the silhouettes run full width through the apron rows too, so a thin
+        # top over a set-back apron reads as one thick slab. Try top/apron splits, judged by the iso shading
+        # (practice table: the iso shows the apron's set-back as a dark line under the top).
+        cands = {}
+        for ts in np.arange(z1 - 1.5 * px, zt + 1.5 * px, -2 * px):
+            for ins in (0.005, 0.015, 0.03):
+                sp = (float(ts), zt, (x0, x1), (y0, y1))
+                cands[(float(ts), ins)] = cost(prims(rl, ins, sp))
+        (ts, ins), cc = min(cands.items(), key=lambda kv: kv[1])
+        if cc < bc:
+            sp = (ts, zt, (x0, x1), (y0, y1))
+            for step in (px, px / 2):
+                for t2 in (ts - step, ts + step):
+                    if zt + px < t2 < z1 - px:
+                        c2 = cost(prims(rl, ins, (t2, zt, (x0, x1), (y0, y1))))
+                        if c2 < cc:
+                            ts, cc = t2, c2
+            for step in (0.005, 0.0025, 0.00125):
+                for i2 in (ins - step, ins + step):
+                    if 0 < i2 <= a.max_inset:
+                        c2 = cost(prims(rl, i2, (ts, zt, (x0, x1), (y0, y1))))
+                        if c2 < cc:
+                            ins, cc = i2, c2
+            split, best, bc = (ts, zt, (x0, x1), (y0, y1)), ins, cc
+            log["flush_split"] = {"top": [round(ts, 4), round(z1, 4)], "apron_bottom": round(zt, 4)}
+    # leg width: the mean silhouette run is good to about a pixel; the iso shading settles the rest
+    lw_best = lw
+    if a.refine_legs:
+        for step in (px / 2, px / 4):
+            for cand in (lw_best - step, lw_best + step):
+                cc = cost(prims(rl, best, split, cand))
+                if cc < bc:
+                    lw_best, bc = cand, cc
+        log["leg_width_refined"] = round(lw_best, 5)
     log["apron_inset"] = round(best, 5); log["cost"] = round(bc, 1)
-    P = prims(rl, best)
+    P = prims(rl, best, split, lw_best)
     open(a.out, "w").write(program([prim_mesh(k, p, 0.002) for k, p in P]))
     log["prims"] = P
     if a.log:
