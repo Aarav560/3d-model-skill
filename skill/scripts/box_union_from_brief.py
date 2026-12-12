@@ -267,6 +267,30 @@ def apron_prior(boxes, t, frame):
     return out, notes
 
 
+def snap_bbox(boxes, frame, tol, masks):
+    """The brief states the exact bounding box; outline fits land up to a pixel off it, and a
+    face 1-3 mm off fails the face-on depth over the whole face. Snap each face near the box
+    onto it, one at a time, and keep a snap only if the rig-exact outlines (fastrig) do not get
+    worse: a top board inset from the sides must not be pulled out to the sides' extent."""
+    from fastrig import render_views
+    lo, hi = frame["bbox_min"], frame["bbox_max"]
+
+    def xor(bs):
+        V, F = union_mesh(bs)
+        R = render_views(V, F, frame)
+        return sum(int((R[v][0] ^ masks[v + "_mask"].astype(bool)).sum()) for v in R)
+    out = [list(b) for b in boxes]; cur = xor(out); n = 0
+    for bi in range(len(out)):
+        for ax in range(3):
+            for k, target in ((2 * ax, lo[ax]), (2 * ax + 1, hi[ax])):
+                if abs(out[bi][k] - target) < tol and out[bi][k] != target:
+                    trial = [list(b) for b in out]; trial[bi][k] = target
+                    c = xor(trial)
+                    if c <= cur:
+                        out, cur = trial, c; n += 1
+    return out, n
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True); ap.add_argument("--out", required=True)
@@ -279,6 +303,8 @@ def main():
     ap.add_argument("--sweeps", type=int, default=4)
     ap.add_argument("--time", type=float, default=1500, help="seconds of search")
     ap.add_argument("--views", default="front,right,top,iso")
+    ap.add_argument("--bbox-snap", type=float, default=1.5,
+                    help="move box faces within this many pixels of the brief's exact bounding box onto it (0 = off)")
     ap.add_argument("--apron-prior", type=float, default=0.0,
                     help="board thickness: turn a solid block hung under a wider top into a ring of boards "
                          "(no view sees under a table top, so the hull fills it; real aprons are hollow), "
@@ -395,6 +421,8 @@ def main():
         if not improved or time.time() - t0 > a.time:
             break
         log[f"cost_sweep{sweep}"] = cur
+    if a.bbox_snap > 0:
+        boxes, log["bbox_snapped"] = snap_bbox(boxes, frame, a.bbox_snap * J.px, masks)
     if a.apron_prior > 0:
         boxes, log["apron"] = apron_prior(boxes, a.apron_prior, frame)
     cf, perf = J.cost(boxes, True)
